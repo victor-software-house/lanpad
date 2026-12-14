@@ -1,0 +1,7 @@
+# Loaded when MISE_ENV has `model`: locally after dev, and in CI only by the
+# Build and test job, so no other job installs Java.
+# check:model runs the model checker in tla2tools.jar on model/Focus.tla.
+
+[tools]
+java = "temurin-25.0.5.1+2.0.LTS"
+"http:tla2tools" = { version = "1.7.4", url = "https://github.com/tlaplus/tlaplus/releases/download/v{{version}}/tla2tools.jar" }

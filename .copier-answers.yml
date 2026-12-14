@@ -1,5 +1,5 @@
 # Changes here will be overwritten by Copier; edit with `copier update --data`.
-_commit: v0.0.227
+_commit: v0.0.229
 _src_path: https://github.com/victor-software-house/templates.git
 build_os: linux
 cargo_min_publish_age: 3 days
@@ -89,7 +89,8 @@ rust_structure_test_warn_lines: 500
 rust_structure_warn_dir_files: 8
 rust_structure_warn_lines: 500
 rust_version: 1.100.0
-test_profiles: []
+test_profiles:
+- model
 tokio: false
 verify_tasks: []
 verify_timeout: 8

@@ -40,7 +40,7 @@ jobs:
       contents: read
       id-token: write
       pull-requests: read
-    uses: victor-software-house/actions/.github/workflows/rust-ci.yml@5857271d8c0cfe83e063f376e1a1e4a300d9cd74 # main, 2026-12-14
+    uses: victor-software-house/actions/.github/workflows/rust-ci.yml@c886dc5e6f8ba70963b88ee430ab0c98096f7079 # main, 2026-12-14
     with:
       mise-version: 2026.12.4
       advisories: true
@@ -50,6 +50,7 @@ jobs:
       coverage-min-regions: "75"
       coverage-min-diff: "85"
       timeout-minutes: 8
+      test-profiles: "model"
       build-runner: '["ubuntu-26.04"]'
       read-only-runner: '["ubuntu-26.04"]'
       light-runner: ubuntu-26.04

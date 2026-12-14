@@ -53,32 +53,6 @@ checksum_source = "mise-versions"
 url = "https://github.com/obi1kenobi/cargo-semver-checks/releases/download/v0.51.0/cargo-semver-checks-aarch64-apple-darwin.tar.gz"
 url_api = "https://api.github.com/repos/obi1kenobi/cargo-semver-checks/releases/assets/608677274"
 
-[[tools."http:tla2tools"]]
-version = "1.7.4"
-backend = "http:tla2tools"
-specifiers = ["1.7.4"]
-
-[tools."http:tla2tools"."platforms.linux-x64"]
-checksum = "sha256:936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
-url = "https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar"
-
-[tools."http:tla2tools"."platforms.macos-arm64"]
-checksum = "sha256:936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
-url = "https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar"
-
-[[tools.java]]
-version = "temurin-25.0.5.1+2.0.LTS"
-backend = "core:java"
-specifiers = ["temurin-25.0.5.1+2.0.LTS"]
-
-[tools.java."platforms.linux-x64"]
-checksum = "sha256:760f91b22c3efc9bd1b64ff950598231be82928cc807e30691a0e7a2995a62c0"
-url = "https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jdk_x64_linux_hotspot_25.0.5.1_2.tar.gz"
-
-[tools.java."platforms.macos-arm64"]
-checksum = "sha256:248353ea41be39d5d2c1c67c7ce0ae4d1668966aacd0c5308464bc1be42f677b"
-url = "https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jdk_aarch64_mac_hotspot_25.0.5.1_2.tar.gz"
-
 [[tools.jq]]
 version = "1.8.2"
 backend = "aqua:jqlang/jq"
