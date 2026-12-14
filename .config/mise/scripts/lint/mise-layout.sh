@@ -7,7 +7,7 @@
 # Unset them before the first git call.
 render=$(pwd)
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
-commit=c886dc5e6f8ba70963b88ee430ab0c98096f7079
+commit=8e7ad5bf89095ebb01e1ef4d15761bf643554e7f
 policy=$(git rev-parse --git-path "workflow-policy/$commit") || exit 1
 scripts=$(git rev-parse --git-path "mise-scripts.$$.yaml") || exit 1
 trap 'rm -f "$scripts"' EXIT
@@ -29,7 +29,7 @@ if [ ! -d "$policy" ]; then
   trap 'rm -rf "${policy:?}.part"; rmdir "$policy.lock" 2>/dev/null; rm -f "$scripts"' EXIT
   if [ ! -d "$policy" ]; then
     rm -rf "${policy:?}.part"
-    url='git::https://github.com/victor-software-house/actions.git//policy?ref=c886dc5e6f8ba70963b88ee430ab0c98096f7079'
+    url='git::https://github.com/victor-software-house/actions.git//policy?ref=8e7ad5bf89095ebb01e1ef4d15761bf643554e7f'
     if conftest pull --absolute-paths -p "$policy.part" "$url"; then
       mv "$policy.part" "$policy"
     fi

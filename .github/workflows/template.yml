@@ -42,14 +42,14 @@ jobs:
   # It installs its tools through the release mirror with a session token.
   template:
     if: ${{ !github.event.pull_request.draft }}
-    uses: victor-software-house/actions/.github/workflows/template-check.yml@c886dc5e6f8ba70963b88ee430ab0c98096f7079 # main, 2026-12-14
+    uses: victor-software-house/actions/.github/workflows/template-check.yml@8e7ad5bf89095ebb01e1ef4d15761bf643554e7f # main, 2026-12-14
     permissions:
       contents: read
       # The mise action exchanges it for the mirror's session token.
       id-token: write
       issues: write
     with:
-      mise-version: 2026.12.4
+      mise-version: 2026.12.7
       runner: ubuntu-26.04
       # A pull request that changes none of these files skips the check, which
       # still reports. The list has every file the template renders, whole
@@ -82,7 +82,9 @@ jobs:
         lefthook.yml
         mise-tasks/**
         mise.ci.toml
+        mise.checks.toml
         mise.coverage.toml
+        mise.semver.toml
         mise.dev.toml
         mise.hooks.toml
         mise.toml
