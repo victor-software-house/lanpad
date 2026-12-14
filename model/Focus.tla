@@ -23,6 +23,7 @@ VARIABLES
     stream,    \* stream messages in flight, each <<connection, message>>
     dgrams,    \* contact datagrams in flight
     seq,       \* the last datagram number the Mac sent in this epoch
+    report,    \* a return-edge report in flight, <<connection, epoch>>, or <<>>
     sent,      \* key messages the Mac sent in this epoch
     winConn,   \* the connection the receiver serves, None while it has none
     active,    \* the epoch the receiver injects for, None outside one
@@ -34,7 +35,7 @@ VARIABLES
 
 mac == <<focus, epoch, macConn, nextConn, pcHeld, touch, seq, sent>>
 win == <<winConn, active, winKeys, winTouch, winSeq, got, resync>>
-vars == <<mac, win, dead, stream, dgrams>>
+vars == <<mac, win, dead, stream, dgrams, report>>
 
 Msg(kind, arg) == [kind |-> kind, arg |-> arg]
 
@@ -49,6 +50,7 @@ Init ==
     /\ stream = <<>>
     /\ dgrams = {}
     /\ seq = 0
+    /\ report = <<>>
     /\ sent = 0
     /\ winConn = None
     /\ active = None
@@ -84,21 +86,21 @@ Connect ==
     /\ winSeq' = 0
     /\ got' = 0
     /\ resync' = FALSE
-    /\ UNCHANGED <<focus, epoch, pcHeld, touch, seq, sent, dead, stream, dgrams>>
+    /\ UNCHANGED <<focus, epoch, pcHeld, touch, seq, sent, dead, stream, dgrams, report>>
 
 \* A peer exit, a reboot or a lost link ends the connection on both sides.
 Kill ==
     /\ macConn # None
     /\ macConn \notin dead
     /\ dead' = dead \cup {macConn}
-    /\ UNCHANGED <<mac, win, stream, dgrams>>
+    /\ UNCHANGED <<mac, win, stream, dgrams, report>>
 
 \* Close, stateless reset, a link event or loss detection tells the Mac.
 MacLoses ==
     /\ macConn \in dead
     /\ macConn' = None
     /\ IF focus = "Pc" THEN NewEpoch("Mac") ELSE UNCHANGED <<focus, epoch, pcHeld, seq, sent>>
-    /\ UNCHANGED <<nextConn, touch, win, dead, stream, dgrams>>
+    /\ UNCHANGED <<nextConn, touch, win, dead, stream, dgrams, report>>
 
 Cross ==
     /\ focus = "Mac"
@@ -106,22 +108,24 @@ Cross ==
     /\ epoch < MaxEpoch
     /\ NewEpoch("Pc")
     /\ Send(Msg("enter", epoch + 1))
-    /\ UNCHANGED <<macConn, nextConn, touch, win, dead, dgrams>>
+    /\ UNCHANGED <<macConn, nextConn, touch, win, dead, dgrams, report>>
 
-\* The receiver reports the return edge for the epoch it injects for, and the
-\* Mac acts only on a report for its current epoch.
+\* The Mac acts only on a report for its connection and current epoch; a
+\* report from an older epoch or connection changes nothing.
 ReturnEdge ==
-    /\ focus = "Pc"
-    /\ active = epoch
-    /\ NewEpoch("Mac")
-    /\ Send(Msg("leave", epoch))
+    /\ report # <<>>
+    /\ report' = <<>>
+    /\ IF report = <<macConn, epoch>> /\ focus = "Pc"
+          THEN /\ NewEpoch("Mac")
+               /\ Send(Msg("leave", epoch))
+          ELSE UNCHANGED <<focus, epoch, pcHeld, seq, sent, stream>>
     /\ UNCHANGED <<macConn, nextConn, touch, win, dead, dgrams>>
 
 Gesture ==
     /\ focus = "Pc"
     /\ NewEpoch("Mac")
     /\ Send(Msg("leave", epoch))
-    /\ UNCHANGED <<macConn, nextConn, touch, win, dead, dgrams>>
+    /\ UNCHANGED <<macConn, nextConn, touch, win, dead, dgrams, report>>
 
 \* Only keys pressed while Windows has focus reach it.  A key the user still
 \* holds when focus moves is released to the side that saw it pressed.
@@ -133,7 +137,7 @@ Press(k) ==
     /\ pcHeld' = pcHeld \cup {k}
     /\ sent' = sent + 1
     /\ Send(Msg("down", k))
-    /\ UNCHANGED <<focus, epoch, macConn, nextConn, touch, seq, win, dead, dgrams>>
+    /\ UNCHANGED <<focus, epoch, macConn, nextConn, touch, seq, win, dead, dgrams, report>>
 
 Release(k) ==
     /\ focus = "Pc"
@@ -141,17 +145,17 @@ Release(k) ==
     /\ pcHeld' = pcHeld \ {k}
     /\ sent' = sent + 1
     /\ Send(Msg("up", k))
-    /\ UNCHANGED <<focus, epoch, macConn, nextConn, touch, seq, win, dead, dgrams>>
+    /\ UNCHANGED <<focus, epoch, macConn, nextConn, touch, seq, win, dead, dgrams, report>>
 
 Touch(f) ==
     /\ f \notin touch
     /\ touch' = touch \cup {f}
-    /\ UNCHANGED <<focus, epoch, macConn, nextConn, pcHeld, seq, sent, win, dead, stream, dgrams>>
+    /\ UNCHANGED <<focus, epoch, macConn, nextConn, pcHeld, seq, sent, win, dead, stream, dgrams, report>>
 
 Lift(f) ==
     /\ f \in touch
     /\ touch' = touch \ {f}
-    /\ UNCHANGED <<focus, epoch, macConn, nextConn, pcHeld, seq, sent, win, dead, stream, dgrams>>
+    /\ UNCHANGED <<focus, epoch, macConn, nextConn, pcHeld, seq, sent, win, dead, stream, dgrams, report>>
 
 \* A snapshot carries every contact, the keys forwarded in this epoch, and
 \* how many key messages the Mac had sent when it took them.
@@ -162,7 +166,7 @@ Snapshot ==
     /\ dgrams' = dgrams \cup
          {[conn |-> macConn, epoch |-> epoch, seq |-> seq + 1,
            touch |-> touch, keys |-> pcHeld, sent |-> sent]}
-    /\ UNCHANGED <<focus, epoch, macConn, nextConn, pcHeld, touch, sent, win, dead, stream>>
+    /\ UNCHANGED <<focus, epoch, macConn, nextConn, pcHeld, touch, sent, win, dead, stream, report>>
 
 ----------------------------------------------------------------------------
 (* The network and the Windows receiver *)
@@ -176,7 +180,7 @@ WinLoses ==
     /\ winSeq' = 0
     /\ got' = 0
     /\ resync' = FALSE
-    /\ UNCHANGED <<mac, dead, stream, dgrams>>
+    /\ UNCHANGED <<mac, dead, stream, dgrams, report>>
 
 \* A press past the age limit is dropped: release everything, then take the
 \* held keys from the next snapshot.
@@ -214,7 +218,7 @@ DeliverStream ==
          IF h[1] = winConn /\ winConn # None
             THEN Apply(h[2])
             ELSE UNCHANGED <<active, winKeys, winTouch, winSeq, got, resync>>
-    /\ UNCHANGED <<mac, winConn, dead, dgrams>>
+    /\ UNCHANGED <<mac, winConn, dead, dgrams, report>>
 
 DeliverDgram ==
     \E d \in dgrams :
@@ -229,12 +233,20 @@ DeliverDgram ==
                               /\ resync' = FALSE
                          ELSE UNCHANGED <<winKeys, resync>>
               ELSE UNCHANGED <<winTouch, winSeq, winKeys, resync>>
-        /\ UNCHANGED <<mac, winConn, active, got, dead, stream>>
+        /\ UNCHANGED <<mac, winConn, active, got, dead, stream, report>>
 
 DropDgram ==
     \E d \in dgrams :
         /\ dgrams' = dgrams \ {d}
-        /\ UNCHANGED <<mac, win, dead, stream>>
+        /\ UNCHANGED <<mac, win, dead, stream, report>>
+
+\* The pointer on Windows pushes against the return edge.  One report is in
+\* flight at a time.
+RequestReturn ==
+    /\ active # None
+    /\ report = <<>>
+    /\ report' = <<winConn, active>>
+    /\ UNCHANGED <<mac, win, dead, stream, dgrams>>
 
 ----------------------------------------------------------------------------
 
@@ -243,7 +255,7 @@ Next ==
     \/ \E k \in Keys : Press(k) \/ Release(k)
     \/ \E f \in Fingers : Touch(f) \/ Lift(f)
     \/ Snapshot
-    \/ WinLoses \/ DeliverStream \/ DeliverDgram \/ DropDgram
+    \/ WinLoses \/ DeliverStream \/ DeliverDgram \/ DropDgram \/ RequestReturn
 
 \* Each side learns of a dead connection, and the stream delivers.
 Spec ==
