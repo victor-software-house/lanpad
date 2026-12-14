@@ -4,8 +4,10 @@
 
 - [ ] 1.1 Model the [design.md](design.md) focus table in Temporal Logic of Actions (TLA).
   Check the model with TLC (the TLA model checker).
-  Verify: TLC reports no violation of two properties.
-  No key, button or contact is down on Windows while the Mac has focus, and focus returns after any connection loss.
+  Verify: `mise run check:model` passes in CI, and TLC checks these properties:
+  - Outside a focus epoch, the receiver has no key, button or contact down.
+  - After the Mac takes focus back, the receiver leaves the old epoch and keeps no key the Mac released.
+  - A lost connection gives focus back to the Mac at once.
 
 ## 2. Interfaces
 
