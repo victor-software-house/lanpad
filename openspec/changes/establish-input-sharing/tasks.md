@@ -2,10 +2,17 @@
 
 ## 1. Model
 
-- [ ] 1.1 Model the [design.md](design.md) focus table in Temporal Logic of Actions (TLA).
+- [x] 1.1 Model the [design.md](design.md) focus table in Temporal Logic of Actions (TLA).
   Check the model with TLC (the TLA model checker).
-  Verify: TLC reports no violation of two properties.
-  No key, button or contact is down on Windows while the Mac has focus, and focus returns after any connection loss.
+  Verify: `mise run check:model` passes in CI, and TLC checks these properties:
+  - Outside a focus epoch, the receiver has no key, button or contact down.
+  - After the Mac takes focus back, the receiver leaves the old epoch and keeps no key the Mac released.
+  - A lost connection gives focus back to the Mac at once.
+
+  2026-12-14 (UTC): [Verify run 49209526587][run-49209526587] passed `check:model` on [lanpad#2][lanpad#2].
+  Keys.cfg found 589,994 distinct states and Contacts.cfg 8,766, with no error.
+  With the key event count check removed from the snapshot rule, Keys.cfg reports a temporal property violation.
+  That mutation ran once in a sandbox, not in CI.
 
 ## 2. Interfaces
 
@@ -36,3 +43,6 @@
 
 - [ ] 5.1 Lazy clipboard and eager screenshots under the byte-rate cap.
   Verify: key delay p99 during a large transfer stays within its idle value.
+
+[run-49209526587]: https://github.com/victor-software-house/lanpad/actions/runs/49209526587
+[lanpad#2]: https://github.com/victor-software-house/lanpad/pull/2

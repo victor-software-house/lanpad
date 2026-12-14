@@ -52,12 +52,16 @@ Connection events reach it through that thread's run loop.
 | Pc | Connection closes | Mac | Release at once |
 | Pc | Release gesture | Mac | Release at once |
 
-A Temporal Logic of Actions (TLA) model of this table, written in TLA+, is checked before code.
-The checker is TLC (the TLA model checker).
+The receiver sends its return-edge request on its own ordered stream, tagged with the epoch it injects for.
+The Mac ignores a request for any other epoch or connection.
+
+A Temporal Logic of Actions (TLA) model of this table, written in TLA+, is checked before code: [model/Focus.tla](../../../model/Focus.tla).
+The checker is TLC (the TLA model checker), run by `mise run check:model`.
 
 ### Contacts heal themselves
 
 Each contact datagram carries every finger's absolute position, the button state and the set of keys held.
+It also carries how many key events the sender had sent in its focus epoch.
 After the fingers settle, the last snapshot repeats every 8 ms for 50 ms, so a lost final lift heals.
 
 ### Stale input is dropped
@@ -71,7 +75,9 @@ Prior art uses an age limit and replays nothing:
 1. Every key event carries the sender's timestamp.
    The receiver tracks the smallest offset it has seen, so it needs no clock sync.
    It drops a press whose age passes the limit, and always applies a release.
-2. On the first dropped press, the receiver releases everything once, then presses again the keys the next contact datagram reports as held.
+2. On the first dropped press, the receiver releases everything once, then presses again the keys a contact datagram reports as held.
+   It takes them only from a datagram whose key event count equals its own count.
+   A release that came first on the stream is then never undone.
 3. The sender keeps no queue while disconnected.
 
 The limit starts at 250 ms and is set from measurement.

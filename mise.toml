@@ -41,6 +41,9 @@ mr-boxington = "2.0.2-vsh.1"
 "github:bnjbvr/cargo-machete" = "0.10.1"
 "github:obi1kenobi/cargo-semver-checks" = "0.51.0"
 jq = "1.8.2"
+# check:model runs the model checker in tla2tools.jar on model/Focus.tla.
+java = "temurin-25.0.5.1+2.0.LTS"
+"http:tla2tools" = { version = "1.7.4", url = "https://github.com/tlaplus/tlaplus/releases/download/v{{version}}/tla2tools.jar" }
 
 # The shared Rust tasks read their toolchains from here and name none.
 [env]
