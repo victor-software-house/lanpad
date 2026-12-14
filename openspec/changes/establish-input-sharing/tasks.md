@@ -14,6 +14,11 @@
   With the key event count check removed from the snapshot rule, Keys.cfg reports a temporal property violation.
   That mutation ran once in a sandbox, not in CI.
 
+  2026-12-14 (UTC): In a sandbox, statechart showed each property failing on a one-edit mutant, and both unmodified configs passing.
+  `TypeOK` has no meaningful mutant.
+  The [focus-model skill][focus-model] lists the mutants and their bug paths.
+  [Verify run 49220462420][run-49220462420] passed `check:model` on [lanpad#4][lanpad#4].
+
 ## 2. Interfaces
 
 - [ ] 2.1 Write the protocol types (key events, contact frames, setup) with encode and decode, and no I/O.
@@ -46,3 +51,6 @@
 
 [run-49209526587]: https://github.com/victor-software-house/lanpad/actions/runs/49209526587
 [lanpad#2]: https://github.com/victor-software-house/lanpad/pull/2
+[run-49220462420]: https://github.com/victor-software-house/lanpad/actions/runs/49220462420
+[lanpad#4]: https://github.com/victor-software-house/lanpad/pull/4
+[focus-model]: ../../../.agents/skills/focus-model/SKILL.md
