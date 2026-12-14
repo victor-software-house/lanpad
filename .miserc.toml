@@ -2,5 +2,5 @@
 # set MISE_ENV=ci, or ci,release for release jobs.
 # The test profiles load after dev here; in CI only the Build and test job
 # loads them, through the shared workflow's test-profiles input.
-env = ["dev", "model"]
+env = ["dev", "checks", "semver", "model"]
 env_conf_d = true
