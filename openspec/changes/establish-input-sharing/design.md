@@ -52,6 +52,9 @@ Connection events reach it through that thread's run loop.
 | Pc | Connection closes | Mac | Release at once |
 | Pc | Release gesture | Mac | Release at once |
 
+The receiver sends its return-edge request on its own ordered stream, tagged with the epoch it injects for.
+The Mac ignores a request for any other epoch or connection.
+
 A Temporal Logic of Actions (TLA) model of this table, written in TLA+, is checked before code: [model/Focus.tla](../../../model/Focus.tla).
 The checker is TLC (the TLA model checker), run by `mise run check:model`.
 
