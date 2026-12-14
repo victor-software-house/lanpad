@@ -1,6 +1,6 @@
 # Changes here will be overwritten by Copier; edit with `copier update --data`.
-_commit: v0.0.225
-_src_path: git@github.com:victor-software-house/templates.git
+_commit: v0.0.227
+_src_path: https://github.com/victor-software-house/templates.git
 build_os: linux
 cargo_min_publish_age: 3 days
 cargo_trusted_owners:
@@ -8,21 +8,10 @@ cargo_trusted_owners:
 ci_runner: github-hosted
 clippy_disallowed_methods: []
 clippy_disallowed_types: []
-crate_categories:
-- network-programming
-- hardware-support
-crate_keywords:
-- kvm
-- keyboard
-- trackpad
-- quic
-- remote-input
-crate_name: lanpad
 default_branch: main
 deny_bans: []
 deny_ignore: []
 deny_licenses: []
-description: Share a Mac keyboard and trackpad with a Windows PC over the local network
 feature_sets: []
 generated_paths: []
 github_owner: victor-software-house
@@ -30,7 +19,7 @@ layer: whole
 layout: workspace
 linux_image: ubuntu-26.04
 max_width: 100
-merge_queue: false
+merge_queue: true
 merge_queue_cancel_lower: true
 mise_experimental: false
 nightly_fmt: true

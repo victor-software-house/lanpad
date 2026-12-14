@@ -3,8 +3,8 @@ name: CI
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-  push:
-    branches: [main]
+  merge_group:
+  workflow_dispatch:
 
 # The shared Verify job reads this run and the runs that replaced it.
 permissions:
@@ -13,10 +13,20 @@ permissions:
   pull-requests: read
 
 concurrency:
-  # A draft run gets a group of its own, so it never cancels the ready run.
+  # Every merge queue entry shares one group.
+  # A newer entry's run therefore cancels the runs of the entries ahead of it.
+  # The queue merges on the result of the newest entry, whose merge-group
+  # commit contains every entry ahead of it.
+  #
+  # That works only while the queue groups HEADGREEN. Under ALLGREEN, a
+  # cancelled entry fails.
+  # Outside the queue, a draft run gets a group of its own, so it never cancels
+  # the ready run.
   group: >-
-    ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number ||
-    github.ref_name }}${{ github.event.pull_request.draft && '-draft' || '' }}
+    ci-${{ github.workflow }}-${{ github.event_name == 'merge_group' && format('queue-{0}',
+    github.event.merge_group.base_ref) || format('{0}-{1}{2}', github.event_name,
+    github.event.pull_request.number || github.ref_name, github.event.pull_request.draft && '-draft'
+    || '') }}
   cancel-in-progress: true
 
 jobs:
@@ -30,7 +40,7 @@ jobs:
       contents: read
       id-token: write
       pull-requests: read
-    uses: victor-software-house/actions/.github/workflows/rust-ci.yml@61de308acf4d06b9456ee64e9b3891c3b8542fb4 # main, 2026-12-10
+    uses: victor-software-house/actions/.github/workflows/rust-ci.yml@5857271d8c0cfe83e063f376e1a1e4a300d9cd74 # main, 2026-12-14
     with:
       mise-version: 2026.12.4
       advisories: true
