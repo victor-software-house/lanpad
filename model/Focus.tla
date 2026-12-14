@@ -8,7 +8,7 @@
 (***************************************************************************)
 EXTENDS Naturals, Sequences, FiniteSets
 
-CONSTANTS Keys, Fingers, MaxEpoch, MaxConn, MaxStream, MaxSeq
+CONSTANTS Keys, Fingers, MaxEpoch, MaxConn, MaxStream, MaxSeq, MaxKeyEvents
 
 None == 0
 
@@ -132,6 +132,7 @@ Press(k) ==
     /\ held' = held \cup {k}
     /\ IF focus = "Pc"
           THEN /\ Len(stream) < MaxStream
+               /\ sent < MaxKeyEvents
                /\ pcHeld' = pcHeld \cup {k}
                /\ sent' = sent + 1
                /\ Send(Msg("down", k))
