@@ -1,0 +1,44 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/victor-software-house/qctl/main/schema/tasks.schema.json
+schema_version: 6
+prefix: LANPAD
+active: null
+queue:
+  - id: LANPAD-004
+    title: Establish input sharing
+    scope: focus, input, transport, pairing
+    outcome: >-
+      The Mac drives the PC with no stuck or replayed input, and pairing is one
+      command.
+    blocked_by: []
+    acceptance:
+      - Every requirement in the establish-input-sharing specs has a passing test or a recorded measurement.
+    plan: openspec/changes/establish-input-sharing/proposal.md
+archive:
+  - id: LANPAD-001
+    title: Act as a Universal Control peer
+    scope: research
+    outcome: We know whether the PC can join Universal Control natively.
+    completed: 2026-12-13T22:44:54
+    evidence:
+      - Universal Control forces AWDL and an Apple ID identity; no Windows peer can join it.
+    disposition: dropped
+
+  - id: LANPAD-002
+    title: Measure the virtual display on macOS 27
+    scope: research
+    outcome: The cost and window behaviour of a 1x 24 Hz virtual display are known.
+    completed: 2026-12-13T22:44:54
+    evidence:
+      - A virtual display costs GPU and WindowServer work for no input benefit; the arrangement moves to a native window.
+    disposition: dropped
+horizon:
+  - id: LANPAD-003
+    title: Arrange devices in a native macOS window
+    scope: ui
+    outcome: >-
+      A SwiftUI window on the Mac arranges every paired device and the edges between
+      them.
+    reason: deferred
+    open: Waits until lanpad works end to end and supports more than one target device.
+    notes:
+      - It must look polished; previews go to the operator before any build.
