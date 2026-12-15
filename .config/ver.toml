@@ -1,0 +1,28 @@
+# Release config for verctl.
+# Add a .changeset file to open a Version PR.
+
+# Crates.io owner login checked before release.
+owners = ["any-victor"]
+
+# Workflow file for crates.io trusted publishing.
+release_workflow = "release.yml"
+
+[prepare]
+after = ["cargo", "update", "--workspace"]
+stage = ["Cargo.lock"]
+
+[[packages]]
+name = "lanpad"
+path = "Cargo.toml"
+
+# Verify already packs the crate in CI, so publish skips a second build.
+[packages.publish]
+verify = false
+
+# Authors left out of the changelog.
+[changelog]
+internal_authors = [
+  "any-victor",
+  "github-actions[bot]",
+  "vsh-changeset-version[bot]",
+]
