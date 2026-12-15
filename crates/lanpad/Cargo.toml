@@ -9,6 +9,7 @@ readme.workspace = true
 description = "Use a Mac keyboard and trackpad on a Windows computer"
 keywords = ["kvm", "keyboard", "trackpad", "quic", "remote-input"]
 categories = ["network-programming", "hardware-support"]
+autotests = false
 
 [package.metadata.docs.rs]
 all-features = true
@@ -16,3 +17,7 @@ rustdoc-args = ["--cap-lints", "warn"]
 
 [lints]
 workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
