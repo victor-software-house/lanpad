@@ -1,0 +1,44 @@
+name: Release
+
+# Every push to the default branch runs verctl's release workflow.
+# It releases every incomplete version on HEAD, then opens or updates the
+# Version PR on verctl/release/main.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+env:
+  GIT_CONFIG_COUNT: "1"
+  GIT_CONFIG_KEY_0: init.defaultBranch
+  GIT_CONFIG_VALUE_0: main
+  # The CI profile; local work loads dev from .miserc.toml, which CI never does.
+  MISE_ENV: ci
+
+concurrency:
+  group: ${{ github.workflow }}-caller-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verctl:
+    name: verctl
+    permissions:
+      contents: write
+      pull-requests: write
+      id-token: write
+      attestations: write
+    uses: victor-software-house/verctl/.github/workflows/release.yml@ff2002c90a019663a7f5859e70b29fc27b72ecd4 # v0.10.0-rc.11
+    with:
+      publish: ${{ github.event_name == 'push' }}
+      version-pr: ${{ github.event_name == 'push' }}
+      mise-version: 2026.12.7
+      mise-env: ci,release
+      crates-io-trusted-publishing: true
+      runner: '["ubuntu-26.04"]'
+    secrets:
+      app-client-id: ${{ secrets.CHANGESET_VERSION_APP_CLIENT_ID }}
+      app-private-key: ${{ secrets.CHANGESET_VERSION_APP_PRIVATE_KEY }}
+      release-mirror-url: ${{ secrets.RELEASE_MIRROR_URL }}
+      release-mirror-ci-key: ${{ secrets.RELEASE_MIRROR_CI_KEY }}
