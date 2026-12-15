@@ -13,6 +13,37 @@ queue:
     acceptance:
       - Every requirement in the establish-input-sharing specs has a passing test or a recorded measurement.
     plan: openspec/changes/establish-input-sharing/proposal.md
+
+  - id: LANPAD-005
+    title: Receive input on the Windows login and lock screens
+    scope: receiver, windows service
+    outcome: >-
+      The receiver runs as a Windows service that follows the input desktop, so the
+      Mac keyboard and trackpad reach the login and lock screens and keep working after
+      logon, with no hand-run step.
+    blocked_by: []
+    acceptance:
+      - After a reboot with nobody logged in, the Mac sender types the PIN on the login screen and keeps control on the desktop after logon
+      - Locking the PC and unlocking it again from the Mac works without restarting the receiver
+    notes:
+      - Today the receiver is the LanpadDaemon scheduled task, "Interactive only, at logon", so nothing listens before logon.
+      - 'Workaround used 2026-12-14: PsExec64 -s -i <console session> -x %USERPROFILE%\lanpad-daemon.exe recv --bind 0.0.0.0:24814 --return-edge bottom (SYSTEM on the Winlogon desktop); after logon, stop it with its --stop-file and run the LanpadDaemon task; the sender reconnected within a second.'
+      - A service needs OpenInputDesktop and SetThreadDesktop on each desktop switch, as Sunshine and Apollo do, to inject on the secure desktop.
+
+  - id: LANPAD-006
+    title: Install the Mac sender and Windows receiver from releases
+    scope: packaging, release, mise tasks
+    outcome: >-
+      Signed lanpad releases install the Mac sender as a LaunchAgent and the Windows
+      receiver as a service, so neither machine runs a hand-copied binary or an ad-hoc
+      restart loop.
+    blocked_by: []
+    acceptance:
+      - A GitHub release carries the signed macOS arm64 sender and the Windows x64 receiver
+      - The Mac sender restarts by itself after the receiver goes away and comes back
+    notes:
+      - On 2026-12-14 the Mac sender ran from an untracked local copy with a hand-written restart loop, and the binary path that loop started no longer existed; a binary from another Mac's cargo target had to be copied over.
+      - 'That send loop had two faults: its tail -F pipeline never ends after "sender session ended", and its probe runs powershell inside vitim''s PowerShell SSH shell, which always fails.'
 archive:
   - id: LANPAD-001
     title: Act as a Universal Control peer
