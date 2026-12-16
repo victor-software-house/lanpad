@@ -715,3 +715,61 @@ fn receiver_drift_allowance_is_capped_after_long_idle_gap() {
     assert_eq!(stalled_after_idle.key_down, None);
     assert!(stalled_after_idle.release_all);
 }
+
+#[test]
+fn receiver_recovers_after_persistent_multi_hour_clock_drift() {
+    let mut win = ReceiverState::new();
+    let _ = win.on_connect(1);
+    let _ = win.on_stream(
+        1,
+        StreamMessage::Enter {
+            epoch: 1,
+            edge_pos: 0,
+        },
+        1_000,
+    );
+
+    let first = win.on_stream(
+        1,
+        StreamMessage::Key(KeyEvent::Down {
+            usage: 0x04,
+            at_us: 1_000,
+        }),
+        1_000,
+    );
+    assert_eq!(first.key_down, Some(0x04));
+
+    let two_hours_us = 2 * 3_600 * 1_000_000;
+    let clock_drift_us = 360_000;
+    let t0_sent = 1_000 + two_hours_us;
+    let t0_recv = t0_sent + clock_drift_us;
+    let initial_shift = win.on_stream(
+        1,
+        StreamMessage::Key(KeyEvent::Down {
+            usage: 0x05,
+            at_us: t0_sent,
+        }),
+        t0_recv,
+    );
+    assert!(initial_shift.release_all);
+
+    let _ = win.on_stream(
+        1,
+        StreamMessage::Key(KeyEvent::Up {
+            usage: 0x05,
+            at_us: t0_sent + 100_000,
+        }),
+        t0_recv + 100_000,
+    );
+
+    let recovered = win.on_stream(
+        1,
+        StreamMessage::Key(KeyEvent::Down {
+            usage: 0x06,
+            at_us: t0_sent + 600_000,
+        }),
+        t0_recv + 600_000,
+    );
+    assert_eq!(recovered.key_down, Some(0x06));
+    assert!(!recovered.release_all);
+}

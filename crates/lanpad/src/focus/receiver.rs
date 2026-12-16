@@ -60,6 +60,8 @@ pub struct ReceiverState {
     resync: bool,
     min_clock_offset_us: Option<i128>,
     last_recv_at_us: Option<u64>,
+    drift_window_start_us: Option<u64>,
+    drift_window_min_offset_us: Option<i128>,
     max_key_age_us: u64,
 }
 
@@ -90,6 +92,8 @@ impl ReceiverState {
             resync: false,
             min_clock_offset_us: None,
             last_recv_at_us: None,
+            drift_window_start_us: None,
+            drift_window_min_offset_us: None,
             max_key_age_us,
         }
     }
@@ -186,6 +190,8 @@ impl ReceiverState {
                 self.got_keys = 0;
                 self.min_clock_offset_us = None;
                 self.last_recv_at_us = None;
+                self.drift_window_start_us = None;
+                self.drift_window_min_offset_us = None;
                 ReceiverEffects::default()
             }
             StreamMessage::Leave { epoch: _ } => {
@@ -271,6 +277,8 @@ impl ReceiverState {
         self.resync = false;
         self.min_clock_offset_us = None;
         self.last_recv_at_us = None;
+        self.drift_window_start_us = None;
+        self.drift_window_min_offset_us = None;
     }
 
     fn observe_offset(&mut self, sent_at_us: u64, recv_at_us: u64) -> u64 {
@@ -283,11 +291,32 @@ impl ReceiverState {
             .min(max_allowance)
         });
         self.last_recv_at_us = Some(recv_at_us);
-        let min_offset = self
+
+        let mut min_offset = self
             .min_clock_offset_us
             .map_or(offset, |prev| prev.saturating_add(allowance).min(offset));
+
+        let max_age = i128::from(self.max_key_age_us);
+        let mut age = offset.saturating_sub(min_offset);
+        if age > max_age {
+            let start = self.drift_window_start_us.get_or_insert(recv_at_us);
+            let win_min = self
+                .drift_window_min_offset_us
+                .map_or(offset, |prev| prev.min(offset));
+            self.drift_window_min_offset_us = Some(win_min);
+            // If every event for 2 * max_key_age_us keeps the shifted floor,
+            // the clock drifted beyond the single-gap cap; re-anchor to it.
+            if recv_at_us.saturating_sub(*start) >= self.max_key_age_us.saturating_mul(2) {
+                min_offset = win_min;
+                age = offset.saturating_sub(min_offset);
+                self.drift_window_start_us = None;
+                self.drift_window_min_offset_us = None;
+            }
+        } else {
+            self.drift_window_start_us = None;
+            self.drift_window_min_offset_us = None;
+        }
         self.min_clock_offset_us = Some(min_offset);
-        let age = offset.saturating_sub(min_offset);
         u64::try_from(age).unwrap_or(u64::MAX)
     }
 
