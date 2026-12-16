@@ -11,10 +11,8 @@ description: |-
 [model/Focus.tla][focus-tla] models the focus machine and the Windows receiver it drives.
 TLC checks it in every reachable state within the bounds in section 4.
 
-No product code exists yet, so the model checks the design in [design.md][design].
-Task 2.2 in [tasks.md][tasks] writes the focus machine.
-From then on, coverage moves to that code.
-Each model action must then point to the code that performs it.
+The model checks the focus machine in [focus.rs][focus-rs] and receiver state in [receiver.rs][receiver-rs], along with [design.md][design].
+Each model action points to the Rust code that performs it.
 
 ## 1. Properties
 
@@ -34,17 +32,19 @@ A failure means the design, or later the code, can do the harm in the last colum
 
 ## 2. Coverage and sync commit
 
-| Design text in [design.md][design] | Model in [model/Focus.tla][focus-tla] |
-|:--|:--|
-| Forward events, with one focus owner: keys on one ordered stream | `stream`, `Send`, `DeliverStream` |
-| Focus machine table, both "Pointer crosses the edge" rows | `Cross`, which needs an open connection |
-| Focus machine table, "Receiver requests the return edge", and the tagged requests | `RequestReturn`, `ReturnEdge` |
-| Focus machine table, "Connection closes" | `Kill`, `MacLoses`, `WinLoses`, `Connect` |
-| Focus machine table, "Release gesture" | `Gesture` |
-| Contacts heal themselves | `Touch`, `Lift`, `Snapshot`, `DeliverDgram`, `DropDgram` |
-| Stale input is dropped, items 1 and 2 | `Down`, and the resync branch of `DeliverDgram` |
-| Stale input is dropped, item 3 | `Connect` and `DeliverStream` drop the old connection's state and messages |
-| Knowing the link is gone without polling | Weak fairness on `MacLoses` and `WinLoses` in `Spec` |
+| Design text in [design.md][design] | Model in [model/Focus.tla][focus-tla] | Code in `lanpad::focus` |
+|:--|:--|:--|
+| Forward events, with one focus owner: keys on one ordered stream | `stream`, `Send`, `DeliverStream` | `FocusMachine::on` in [focus.rs][focus-rs], `ReceiverState::on_stream` in [receiver.rs][receiver-rs] |
+| Focus machine table, both "Pointer crosses the edge" rows | `Cross`, which needs an open connection | `FocusEvent::EdgeCrossed` in [focus.rs][focus-rs] |
+| Focus machine table, "Receiver requests the return edge", and the tagged requests | `RequestReturn`, `ReturnEdge` | `ReceiverState::request_return` in [receiver.rs][receiver-rs], `FocusEvent::ReturnRequested` in [focus.rs][focus-rs] |
+| Focus machine table, "Connection closes" | `Kill`, `MacLoses`, `WinLoses`, `Connect` | `FocusEvent::Connect`, `FocusEvent::ConnectionLost`, `ReceiverState::on_connect`, `ReceiverState::on_connection_lost` |
+| Focus machine table, "Release gesture" | `Gesture` | `FocusEvent::ReleaseGesture` in [focus.rs][focus-rs] |
+| Contacts heal themselves | `Touch`, `Lift`, `Snapshot`, `DeliverDgram`, `DropDgram` | `FocusEvent::ContactsChanged`, `FocusEvent::SendSnapshot`, `ReceiverState::on_datagram` |
+| Stale input is dropped, items 1 and 2 | `Down`, and the resync branch of `DeliverDgram` | `ReceiverState::apply_key_down` and `ReceiverState::on_datagram` in [receiver.rs][receiver-rs] |
+| Stale input is dropped, item 3 | `Connect` and `DeliverStream` drop the old connection's state and messages | `ReceiverState::on_connect` and `ReceiverState::on_stream` in [receiver.rs][receiver-rs] |
+| Knowing the link is gone without polling | Weak fairness on `MacLoses` and `WinLoses` in `Spec` | Transport connection lifecycle feeding `ConnectionLost` and `on_connection_lost` |
+
+During resync completion, `resync_keys` emits only keys not already pressed in `held_keys` while aligning `held_keys` with `frame.keys_held`.
 
 The checks run from [model/Keys.cfg][keys-cfg] and [model/Contacts.cfg][contacts-cfg].
 [mise-tasks/check/model.sh][model-sh] runs them, and [mise.model.toml][mise-model] pins Java and TLC.
@@ -157,12 +157,13 @@ Cite the design text that changed.
 `/pstack:maintain-formal-verification-skill` brings the model back in line after changes that skipped this skill, such as a merge.
 
 [focus-tla]: ../../../model/Focus.tla
+[focus-rs]: ../../../crates/lanpad/src/focus.rs
+[receiver-rs]: ../../../crates/lanpad/src/focus/receiver.rs
 [keys-cfg]: ../../../model/Keys.cfg
 [contacts-cfg]: ../../../model/Contacts.cfg
 [model-sh]: ../../../mise-tasks/check/model.sh
 [mise-model]: ../../../mise.model.toml
 [miserc]: ../../../.miserc.toml
 [design]: ../../../openspec/changes/establish-input-sharing/design.md
-[tasks]: ../../../openspec/changes/establish-input-sharing/tasks.md
 [view]: scripts/statechart-view.mjs
 [sync]: https://github.com/victor-software-house/lanpad/commit/235109d7354b4922557031700bb8c57f17c31f9f
