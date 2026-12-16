@@ -13,7 +13,8 @@ use quinn::{
     SendStream, ServerConfig, TokioRuntime, WriteError,
 };
 use rustls::pki_types::CertificateDer;
-use tokio::task::JoinSet;
+use tokio::sync::mpsc;
+use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::{sleep, timeout};
 
 use crate::config::{Peer, SessionConfig, build_endpoint_config, build_transport_config};
@@ -30,11 +31,19 @@ const CONTROL_STREAM_MAGIC: u8 = 0x4c;
 const CONTROL_STREAM_ACK: u8 = 0x41;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_PENDING_HANDSHAKES: usize = 32;
+const READY_SESSION_CAPACITY: usize = 16;
 
 /// Bound server endpoint accepting mutually authenticated peer sessions.
 pub struct Server {
     endpoint: Endpoint,
-    config: SessionConfig,
+    ready_rx: mpsc::Receiver<Session>,
+    accept_task: JoinHandle<()>,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.accept_task.abort();
+    }
 }
 
 impl Debug for Server {
@@ -69,7 +78,13 @@ impl Server {
             socket,
             Arc::new(TokioRuntime),
         )?;
-        Ok(Self { endpoint, config })
+        let (ready_tx, ready_rx) = mpsc::channel(READY_SESSION_CAPACITY);
+        let accept_task = tokio::spawn(run_accept_loop(endpoint.clone(), config, ready_tx));
+        Ok(Self {
+            endpoint,
+            ready_rx,
+            accept_task,
+        })
     }
 
     /// Returns the local UDP socket address bound by this server.
@@ -84,38 +99,49 @@ impl Server {
     /// Accepts the next authenticated [`Session`] from a paired peer.
     ///
     /// Failed, untrusted, or stalled handshakes are discarded without stopping
-    /// the listener.
+    /// the listener, and concurrent trusted peers carry over across calls.
     ///
     /// # Errors
     ///
     /// Returns [`SessionError`] if the server endpoint closes.
-    pub async fn accept(&self) -> Result<Session, SessionError> {
-        let mut pending = JoinSet::new();
-        loop {
-            tokio::select! {
-                maybe_incoming = self.endpoint.accept(), if pending.len() < MAX_PENDING_HANDSHAKES => {
-                    let Some(incoming) = maybe_incoming else {
-                        return Err(io::Error::new(
-                            io::ErrorKind::BrokenPipe,
-                            "server endpoint closed",
-                        )
-                        .into());
-                    };
-                    let config = self.config;
-                    let _ = pending.spawn(timeout(HANDSHAKE_TIMEOUT, establish_server_session(incoming, config)));
-                }
-                Some(done) = pending.join_next(), if !pending.is_empty() => {
-                    if let Ok(Ok(Ok(session))) = done {
-                        return Ok(session);
-                    }
-                }
-            }
-        }
+    pub async fn accept(&mut self) -> Result<Session, SessionError> {
+        self.ready_rx.recv().await.ok_or_else(|| {
+            io::Error::new(io::ErrorKind::BrokenPipe, "server endpoint closed").into()
+        })
     }
 
     /// Closes the server endpoint and rejects further connections.
     pub fn close(&self) {
         self.endpoint.close(0_u32.into(), b"server shutdown");
+        self.accept_task.abort();
+    }
+}
+
+async fn run_accept_loop(
+    endpoint: Endpoint,
+    config: SessionConfig,
+    ready_tx: mpsc::Sender<Session>,
+) {
+    let mut pending = JoinSet::new();
+    loop {
+        tokio::select! {
+            maybe_incoming = endpoint.accept(), if pending.len() < MAX_PENDING_HANDSHAKES => {
+                let Some(incoming) = maybe_incoming else {
+                    break;
+                };
+                let _ = pending.spawn(timeout(
+                    HANDSHAKE_TIMEOUT,
+                    establish_server_session(incoming, config),
+                ));
+            }
+            Some(done) = pending.join_next(), if !pending.is_empty() => {
+                if let Ok(Ok(Ok(session))) = done
+                    && ready_tx.send(session).await.is_err()
+                {
+                    break;
+                }
+            }
+        }
     }
 }
 
@@ -214,9 +240,10 @@ pub async fn accept(
     me: &Identity,
     trusted: &[PublicKey],
 ) -> Result<Session, SessionError> {
-    let server = Server::bind(bind_addr, me, trusted, SessionConfig::default())?;
+    let mut server = Server::bind(bind_addr, me, trusted, SessionConfig::default())?;
     let mut session = server.accept().await?;
-    session.endpoint = Some(server.endpoint);
+    server.accept_task.abort();
+    session.endpoint = Some(server.endpoint.clone());
     Ok(session)
 }
 

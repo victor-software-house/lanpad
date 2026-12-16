@@ -1,4 +1,4 @@
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6, UdpSocket as StdUdpSocket};
 use std::time::Duration;
 
 use lanpad_protocol::protocol::{
@@ -8,6 +8,7 @@ use lanpad_session::{
     Identity, Peer, Server, Session, SessionConfig, SessionError, accept, connect,
     connect_with_config,
 };
+use tokio::sync::oneshot;
 use tokio::time::{sleep, timeout};
 
 use crate::common::localhost_any;
@@ -15,12 +16,11 @@ use crate::common::localhost_any;
 async fn connect_retry(mac: &Identity, peer: &Peer) -> Result<Session, SessionError> {
     let mut attempt = 0_u8;
     loop {
-        match timeout(Duration::from_secs(2), connect(mac, peer)).await {
+        match timeout(Duration::from_millis(120), connect(mac, peer)).await {
             Ok(Ok(session)) => return Ok(session),
-            Ok(Err(err)) if attempt < 15 => {
+            Ok(Err(_)) | Err(_) if attempt < 25 => {
                 attempt = attempt.saturating_add(1);
                 sleep(Duration::from_millis(15)).await;
-                let _ = err;
             }
             Ok(Err(err)) => return Err(err),
             Err(_) => {
@@ -30,7 +30,7 @@ async fn connect_retry(mac: &Identity, peer: &Peer) -> Result<Session, SessionEr
     }
 }
 
-async fn run_split_server(server: Server) -> Result<(), &'static str> {
+async fn run_split_server(mut server: Server) -> Result<(), &'static str> {
     let Ok(srv) = server.accept().await else {
         return Err("accept failed");
     };
@@ -113,13 +113,10 @@ async fn config_validates_idle_timeouts_and_allows_none() {
     };
     let bound = Server::bind(localhost_any(), &win, &[mac.public_key()], no_idle);
     assert_eq!(bound.as_ref().err().map(ToString::to_string), None);
-    if let Ok(srv) = bound {
+    if let Ok(mut srv) = bound {
         assert!(format!("{srv:?}").contains("Server"));
         srv.close();
-        assert!(!matches!(
-            timeout(Duration::from_millis(100), srv.accept()).await,
-            Ok(Ok(_))
-        ));
+        assert!(matches!(srv.accept().await, Err(SessionError::Io(_))));
     }
 }
 
@@ -217,12 +214,7 @@ async fn session_direct_bulk_and_single_accept_helper_work() {
         assert_eq!("win identity failed", "");
         return;
     };
-    let Ok(probe) = Server::bind(
-        localhost_any(),
-        &win,
-        &[mac.public_key()],
-        SessionConfig::default(),
-    ) else {
+    let Ok(probe) = StdUdpSocket::bind(localhost_any()) else {
         assert_eq!("probe bind failed", "");
         return;
     };
@@ -230,13 +222,14 @@ async fn session_direct_bulk_and_single_accept_helper_work() {
         assert_eq!("port failed", "");
         return;
     };
-    probe.close();
     drop(probe);
 
     let bind_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
     let win_accept = win.clone();
     let mac_key = mac.public_key();
+    let (ready_tx, ready_rx) = oneshot::channel();
     let server_task = tokio::spawn(async move {
+        let _ = ready_tx.send(());
         let Ok(srv) = accept(bind_addr, &win_accept, &[mac_key]).await else {
             return Err("accept helper failed");
         };
@@ -252,6 +245,8 @@ async fn session_direct_bulk_and_single_accept_helper_work() {
         Ok((srv, bytes))
     });
 
+    let _ = ready_rx.await;
+    sleep(Duration::from_millis(20)).await;
     let peer = Peer {
         addr: bind_addr,
         key: win.public_key(),
@@ -281,6 +276,61 @@ async fn session_direct_bulk_and_single_accept_helper_work() {
     assert_eq!(got, payload);
     client.close();
     srv.close();
+}
+
+#[tokio::test]
+async fn concurrent_trusted_peers_survive_across_accept_calls() {
+    let Ok(mac1) = Identity::ephemeral() else {
+        assert_eq!("mac1 identity failed", "");
+        return;
+    };
+    let Ok(mac2) = Identity::ephemeral() else {
+        assert_eq!("mac2 identity failed", "");
+        return;
+    };
+    let Ok(win) = Identity::ephemeral() else {
+        assert_eq!("win identity failed", "");
+        return;
+    };
+    let Ok(mut server) = Server::bind(
+        localhost_any(),
+        &win,
+        &[mac1.public_key(), mac2.public_key()],
+        SessionConfig::default(),
+    ) else {
+        assert_eq!("server bind failed", "");
+        return;
+    };
+    let Ok(addr) = server.local_addr() else {
+        assert_eq!("local_addr failed", "");
+        return;
+    };
+    let peer = Peer {
+        addr,
+        key: win.public_key(),
+    };
+    let (res1, res2) = tokio::join!(
+        timeout(Duration::from_secs(5), connect(&mac1, &peer)),
+        timeout(Duration::from_secs(5), connect(&mac2, &peer)),
+    );
+    let (Ok(Ok(c1)), Ok(Ok(c2))) = (res1, res2) else {
+        assert_eq!("both trusted peers should connect concurrently", "");
+        return;
+    };
+    let Ok(Ok(s1)) = timeout(Duration::from_secs(5), server.accept()).await else {
+        assert_eq!("first accept failed", "");
+        return;
+    };
+    let Ok(Ok(s2)) = timeout(Duration::from_secs(5), server.accept()).await else {
+        assert_eq!("second accept failed", "");
+        return;
+    };
+    assert_ne!(s1.peer_key(), s2.peer_key());
+    c1.close();
+    c2.close();
+    s1.close();
+    s2.close();
+    server.close();
 }
 
 #[tokio::test]

@@ -76,7 +76,7 @@ async fn paired_session_exchanges_setup_keys_return_and_contacts() {
         assert_eq!("ephemeral identity failed", "");
         return;
     };
-    let Ok(server) = Server::bind(
+    let Ok(mut server) = Server::bind(
         localhost_any(),
         &win,
         &[mac.public_key()],
@@ -175,7 +175,7 @@ async fn unknown_client_key_is_refused() {
         assert_eq!("rogue identity failed", "");
         return;
     };
-    let Ok(server) = Server::bind(
+    let Ok(mut server) = Server::bind(
         localhost_any(),
         &win,
         &[trusted_mac.public_key()],
@@ -228,7 +228,7 @@ async fn unknown_server_key_is_refused() {
         assert_eq!("other identity failed", "");
         return;
     };
-    let Ok(server) = Server::bind(
+    let Ok(mut server) = Server::bind(
         localhost_any(),
         &win,
         &[mac.public_key()],
@@ -312,7 +312,7 @@ async fn dropped_datagrams_still_converge_contacts() {
         assert_eq!("ephemeral identity failed", "");
         return;
     };
-    let Ok(server) = Server::bind(
+    let Ok(mut server) = Server::bind(
         localhost_any(),
         &win,
         &[mac.public_key()],
@@ -425,7 +425,7 @@ async fn bulk_transfer_roundtrips_under_rate_cap_with_low_priority() {
         bulk_chunk_bytes: 32 * 1024,
         ..SessionConfig::default()
     };
-    let Ok(server) = Server::bind(localhost_any(), &win, &[mac.public_key()], cfg) else {
+    let Ok(mut server) = Server::bind(localhost_any(), &win, &[mac.public_key()], cfg) else {
         assert_eq!("server bind failed", "");
         return;
     };
