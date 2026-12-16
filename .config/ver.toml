@@ -19,6 +19,24 @@ path = "Cargo.toml"
 [packages.publish]
 verify = false
 
+[patterns.lanpad-protocol-requirement]
+match = 'lanpad-protocol = { path = "crates/lanpad-protocol", version = "={version}" }'
+occurrences = "once"
+whole_line = true
+
+[patterns.lanpad-session-requirement]
+match = 'lanpad-session = { path = "crates/lanpad-session", version = "={version}" }'
+occurrences = "once"
+whole_line = true
+
+[[pins]]
+file = "Cargo.toml"
+package = "lanpad"
+patterns = [
+  "lanpad-protocol-requirement",
+  "lanpad-session-requirement",
+]
+
 # Authors left out of the changelog.
 [changelog]
 internal_authors = [

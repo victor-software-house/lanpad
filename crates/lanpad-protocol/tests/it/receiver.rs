@@ -1,5 +1,5 @@
-use lanpad::focus::{DEFAULT_MAX_KEY_AGE_US, ReceiverEffects, ReceiverState};
-use lanpad::protocol::{
+use lanpad_protocol::focus::{DEFAULT_MAX_KEY_AGE_US, ReceiverEffects, ReceiverState};
+use lanpad_protocol::protocol::{
     Buttons, Contact, ContactFrame, Contacts, KeyEvent, KeySet, ReturnRequest, StreamMessage,
 };
 

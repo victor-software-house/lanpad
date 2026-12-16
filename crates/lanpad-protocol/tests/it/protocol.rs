@@ -1,4 +1,4 @@
-use lanpad::protocol::{
+use lanpad_protocol::protocol::{
     Buttons, CodecError, Contact, ContactFrame, Contacts, Decode, Encode, KeyEvent, KeySet,
     MAX_CONTACTS, MAX_HELD_KEYS, MouseButton, PROTOCOL_VERSION, PadSize, ReturnRequest, Screen,
     Setup, StreamMessage,

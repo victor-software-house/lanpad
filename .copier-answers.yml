@@ -9,9 +9,32 @@ ci_runner: github-hosted
 clippy_disallowed_methods: []
 clippy_disallowed_types: []
 default_branch: main
-deny_bans: []
+deny_bans:
+-   crate: quinn
+    reason: QUIC transport stays isolated in lanpad-session
+    wrappers:
+    - lanpad-session
+-   crate: rcgen
+    reason: X.509 certificate generation stays isolated in lanpad-session
+    wrappers:
+    - lanpad-session
+-   crate: rustls
+    reason: TLS configuration stays isolated in lanpad-session
+    wrappers:
+    - lanpad-session
+    - quinn
+    - quinn-proto
+-   crate: tokio
+    reason: async runtime stays isolated in lanpad-session
+    wrappers:
+    - lanpad-session
+    - quinn
 deny_ignore: []
-deny_licenses: []
+deny_licenses:
+-   license: BSD-3-Clause
+    reason: subtle (rustls TLS)
+-   license: ISC
+    reason: ring, untrusted, and rustls-webpki (quinn TLS)
 feature_sets: []
 generated_paths: []
 github_owner: victor-software-house
@@ -91,8 +114,9 @@ rust_structure_warn_lines: 500
 rust_version: 1.100.0
 test_profiles:
 - model
-tokio: false
-verify_tasks: []
+tokio: true
+verify_tasks:
+- check:crates
 verify_timeout: 8
 workflow_policy:
 - drafts

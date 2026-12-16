@@ -1,4 +1,4 @@
 //! Use a Mac keyboard and trackpad on a Windows computer.
 
-pub mod focus;
-pub mod protocol;
+pub use lanpad_protocol::{focus, protocol};
+pub use lanpad_session as session;

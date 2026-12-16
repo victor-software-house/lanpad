@@ -21,17 +21,29 @@
 
 ## 2. Interfaces
 
-- [ ] 2.1 Write the protocol types (key events, contact frames, setup) with encode and decode, and no I/O.
+- [x] 2.1 Write the protocol types (key events, contact frames, setup) with encode and decode, and no I/O.
   Verify: round-trip tests pass in CI.
-- [ ] 2.2 Write the focus machine as a pure type that follows the checked model.
+
+  2026-12-16 (UTC): Added `lanpad-protocol::protocol` (`Setup`, `StreamMessage`, `ContactFrame`, `ReturnRequest`, strict canonical decoders) with round-trip and rejection tests in [lanpad#12][lanpad#12], verified in [Verify run 49684416492][run-49684416492].
+
+- [x] 2.2 Write the focus machine as a pure type that follows the checked model.
   Verify: one test per row of the focus table passes in CI.
-- [ ] 2.3 Decide the crate split from the modules' dependency sets.
+
+  2026-12-16 (UTC): Added `lanpad-protocol::focus` (`FocusMachine`, `ReceiverState`) matching every row of the model in [lanpad#12][lanpad#12] ([Verify run 49684416492][run-49684416492]).
+
+- [x] 2.3 Decide the crate split from the modules' dependency sets.
   Verify: each crate builds alone in CI.
+
+  2026-12-16 (UTC): Split into `lanpad-protocol` (zero dependencies), `lanpad-session`, and `lanpad`, enforced by `check:crates` and `cargo-deny` wrappers in CI.
 
 ## 3. Transport
 
-- [ ] 3.1 Write the session: QUIC (the transport protocol) with pinned keys, zero-length connection IDs and stream priorities.
+- [x] 3.1 Write the session: QUIC (the transport protocol) with pinned keys, zero-length connection IDs and stream priorities.
   Verify: a test with an unknown key is refused; a test drops datagrams and contacts still converge.
+
+  2026-12-16 (UTC): Implemented pinned SHA-256 X.509 `quinn` and `rustls` transport with zero-length CIDs in `lanpad-session`.
+  Added stream priorities, unknown-key refusal checks, and convergence checks for dropped datagrams.
+
 - [ ] 3.2 Set the keepalive and idle timeout from a cable-pull test and an idle test.
   Verify: the measured values and the test results are recorded here.
 
@@ -53,4 +65,6 @@
 [lanpad#2]: https://github.com/victor-software-house/lanpad/pull/2
 [run-49220462420]: https://github.com/victor-software-house/lanpad/actions/runs/49220462420
 [lanpad#4]: https://github.com/victor-software-house/lanpad/pull/4
+[run-49684416492]: https://github.com/victor-software-house/lanpad/actions/runs/49684416492
+[lanpad#12]: https://github.com/victor-software-house/lanpad/pull/12
 [focus-model]: ../../../.agents/skills/focus-model/SKILL.md

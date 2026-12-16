@@ -1,0 +1,32 @@
+[package]
+name = "lanpad-session"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "QUIC session transport with pinned keys for lanpad"
+keywords = ["kvm", "quic", "tls", "transport", "remote-input"]
+categories = ["network-programming", "hardware-support"]
+autotests = false
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cap-lints", "warn"]
+
+[dependencies]
+bytes.workspace = true
+lanpad-protocol.workspace = true
+quinn.workspace = true
+rcgen.workspace = true
+rustls.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"

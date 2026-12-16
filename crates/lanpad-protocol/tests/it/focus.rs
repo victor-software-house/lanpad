@@ -1,5 +1,7 @@
-use lanpad::focus::{CursorAction, Effects, FocusEvent, FocusMachine, FocusOwner, ReceiverState};
-use lanpad::protocol::{
+use lanpad_protocol::focus::{
+    CursorAction, Effects, FocusEvent, FocusMachine, FocusOwner, ReceiverState,
+};
+use lanpad_protocol::protocol::{
     Buttons, Contact, ContactFrame, Contacts, KeyEvent, KeySet, MouseButton, ReturnRequest,
     StreamMessage,
 };

@@ -51,6 +51,7 @@ jobs:
       coverage-min-diff: "85"
       timeout-minutes: 8
       test-profiles: "model"
+      verify-tasks: '["check:crates"]'
       build-runner: '["ubuntu-26.04"]'
       read-only-runner: '["ubuntu-26.04"]'
       light-runner: ubuntu-26.04
