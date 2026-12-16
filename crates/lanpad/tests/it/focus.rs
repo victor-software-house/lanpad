@@ -636,7 +636,7 @@ fn receiver_clock_offset_resets_on_enter_and_tracks_positive_drift() {
 
 #[test]
 fn receiver_clock_offset_tracks_low_rate_positive_drift() {
-    let mut win = ReceiverState::with_max_key_age_us(500);
+    let mut win = ReceiverState::new();
     let _ = win.on_connect(1);
     let _ = win.on_stream(
         1,
@@ -661,9 +661,9 @@ fn receiver_clock_offset_tracks_low_rate_positive_drift() {
         1,
         StreamMessage::Key(KeyEvent::Down {
             usage: 0x05,
-            at_us: 10_001_000,
+            at_us: 60_001_000,
         }),
-        10_002_000,
+        60_007_000,
     );
     assert_eq!(after_gap.key_down, Some(0x05));
     assert!(!after_gap.release_all);
@@ -672,10 +672,46 @@ fn receiver_clock_offset_tracks_low_rate_positive_drift() {
         1,
         StreamMessage::Key(KeyEvent::Down {
             usage: 0x06,
-            at_us: 10_002_000,
+            at_us: 60_002_000,
         }),
-        10_305_000,
+        60_269_000,
     );
     assert_eq!(stalled.key_down, None);
     assert!(stalled.release_all);
+}
+
+#[test]
+fn receiver_drift_allowance_is_capped_after_long_idle_gap() {
+    let mut win = ReceiverState::new();
+    let _ = win.on_connect(1);
+    let _ = win.on_stream(
+        1,
+        StreamMessage::Enter {
+            epoch: 1,
+            edge_pos: 0,
+        },
+        1_000,
+    );
+
+    let first = win.on_stream(
+        1,
+        StreamMessage::Key(KeyEvent::Down {
+            usage: 0x04,
+            at_us: 1_000,
+        }),
+        1_000,
+    );
+    assert_eq!(first.key_down, Some(0x04));
+
+    let thirty_min_us = 30 * 60 * 1_000_000;
+    let stalled_after_idle = win.on_stream(
+        1,
+        StreamMessage::Key(KeyEvent::Down {
+            usage: 0x05,
+            at_us: 1_000 + thirty_min_us,
+        }),
+        1_000 + thirty_min_us + DEFAULT_MAX_KEY_AGE_US + 100_000,
+    );
+    assert_eq!(stalled_after_idle.key_down, None);
+    assert!(stalled_after_idle.release_all);
 }

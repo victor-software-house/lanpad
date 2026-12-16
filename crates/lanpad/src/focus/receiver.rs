@@ -275,10 +275,12 @@ impl ReceiverState {
 
     fn observe_offset(&mut self, sent_at_us: u64, recv_at_us: u64) -> u64 {
         let offset = i128::from(recv_at_us).saturating_sub(i128::from(sent_at_us));
+        let max_allowance = i128::from(self.max_key_age_us / 4).max(1);
         let allowance = self.last_recv_at_us.map_or(1, |last| {
-            i128::from(recv_at_us.saturating_sub(last)).saturating_mul(MAX_CLOCK_DRIFT_PPM)
+            (i128::from(recv_at_us.saturating_sub(last)).saturating_mul(MAX_CLOCK_DRIFT_PPM)
                 / 1_000_000
-                + 1
+                + 1)
+            .min(max_allowance)
         });
         self.last_recv_at_us = Some(recv_at_us);
         let min_offset = self
