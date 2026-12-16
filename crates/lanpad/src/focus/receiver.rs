@@ -60,6 +60,7 @@ pub struct ReceiverState {
     resync: bool,
     min_clock_offset_us: Option<i128>,
     last_recv_at_us: Option<u64>,
+    last_fresh_recv_at_us: Option<u64>,
     drift_window_start_us: Option<u64>,
     drift_window_min_offset_us: Option<i128>,
     max_key_age_us: u64,
@@ -92,6 +93,7 @@ impl ReceiverState {
             resync: false,
             min_clock_offset_us: None,
             last_recv_at_us: None,
+            last_fresh_recv_at_us: None,
             drift_window_start_us: None,
             drift_window_min_offset_us: None,
             max_key_age_us,
@@ -190,6 +192,7 @@ impl ReceiverState {
                 self.got_keys = 0;
                 self.min_clock_offset_us = None;
                 self.last_recv_at_us = None;
+                self.last_fresh_recv_at_us = None;
                 self.drift_window_start_us = None;
                 self.drift_window_min_offset_us = None;
                 ReceiverEffects::default()
@@ -277,12 +280,14 @@ impl ReceiverState {
         self.resync = false;
         self.min_clock_offset_us = None;
         self.last_recv_at_us = None;
+        self.last_fresh_recv_at_us = None;
         self.drift_window_start_us = None;
         self.drift_window_min_offset_us = None;
     }
 
     fn observe_offset(&mut self, sent_at_us: u64, recv_at_us: u64) -> u64 {
         let offset = i128::from(recv_at_us).saturating_sub(i128::from(sent_at_us));
+        let prev_floor = self.min_clock_offset_us.unwrap_or(offset);
         let max_allowance = i128::from(self.max_key_age_us / 4).max(1);
         let allowance = self.last_recv_at_us.map_or(1, |last| {
             (i128::from(recv_at_us.saturating_sub(last)).saturating_mul(MAX_CLOCK_DRIFT_PPM)
@@ -304,15 +309,26 @@ impl ReceiverState {
                 .drift_window_min_offset_us
                 .map_or(offset, |prev| prev.min(offset));
             self.drift_window_min_offset_us = Some(win_min);
-            // If every event for 2 * max_key_age_us keeps the shifted floor,
-            // the clock drifted beyond the single-gap cap; re-anchor to it.
+            // Re-anchor only if every event for 2 * max_key_age_us stays
+            // shifted AND the shift itself is plausible under
+            // MAX_CLOCK_DRIFT_PPM since the last fresh observation.
             if recv_at_us.saturating_sub(*start) >= self.max_key_age_us.saturating_mul(2) {
-                min_offset = win_min;
-                age = offset.saturating_sub(min_offset);
+                let elapsed_since_trusted =
+                    recv_at_us.saturating_sub(self.last_fresh_recv_at_us.unwrap_or(*start));
+                let max_plausible_drift = i128::from(elapsed_since_trusted)
+                    .saturating_mul(MAX_CLOCK_DRIFT_PPM)
+                    / 1_000_000
+                    + 1;
+                if win_min.saturating_sub(prev_floor) <= max_plausible_drift {
+                    min_offset = win_min;
+                    age = offset.saturating_sub(min_offset);
+                    self.last_fresh_recv_at_us = Some(recv_at_us);
+                }
                 self.drift_window_start_us = None;
                 self.drift_window_min_offset_us = None;
             }
         } else {
+            self.last_fresh_recv_at_us = Some(recv_at_us);
             self.drift_window_start_us = None;
             self.drift_window_min_offset_us = None;
         }
