@@ -3,7 +3,7 @@ members = ["crates/*"]
 resolver = "3"
 
 [workspace.package]
-version = "0.0.0"
+version = "0.0.1"
 edition = "2024"
 rust-version = "1.100.0"
 license = "MIT"
@@ -11,8 +11,8 @@ repository = "https://github.com/victor-software-house/lanpad"
 readme = "README.md"
 
 [workspace.dependencies]
-lanpad-protocol = { path = "crates/lanpad-protocol", version = "=0.0.0" }
-lanpad-session = { path = "crates/lanpad-session", version = "=0.0.0" }
+lanpad-protocol = { path = "crates/lanpad-protocol", version = "=0.0.1" }
+lanpad-session = { path = "crates/lanpad-session", version = "=0.0.1" }
 
 bytes = { version = "1.12.2", default-features = false, features = ["std"] }
 quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
