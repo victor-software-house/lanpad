@@ -189,8 +189,10 @@ async fn unknown_client_key_is_refused() {
         return;
     };
 
-    let server_task =
-        tokio::spawn(async move { timeout(Duration::from_secs(3), server.accept()).await });
+    let server_task = tokio::spawn(async move {
+        let res = timeout(Duration::from_secs(3), server.accept()).await;
+        (server, res)
+    });
     let peer = Peer {
         addr,
         key: win.public_key(),
@@ -200,8 +202,20 @@ async fn unknown_client_key_is_refused() {
         client_res,
         Ok(Err(SessionError::Connection(_) | SessionError::Connect(_)))
     ));
-    let accept_res = server_task.await;
-    assert!(!matches!(accept_res, Ok(Ok(Ok(_)))));
+
+    let trusted_res = timeout(Duration::from_secs(3), connect(&trusted_mac, &peer)).await;
+    let Ok(Ok(trusted_client)) = trusted_res else {
+        assert_eq!("trusted client failed after rogue attempt", "");
+        return;
+    };
+    let Ok((server, Ok(Ok(accepted)))) = server_task.await else {
+        assert_eq!("server accept failed after rogue attempt", "");
+        return;
+    };
+    assert_eq!(accepted.peer_key(), Some(trusted_mac.public_key()));
+    trusted_client.close();
+    accepted.close();
+    server.close();
 }
 
 #[tokio::test]
@@ -228,7 +242,10 @@ async fn unknown_server_key_is_refused() {
         return;
     };
 
-    let server_task = tokio::spawn(async move { server.accept().await });
+    let server_task = tokio::spawn(async move {
+        let res = timeout(Duration::from_secs(3), server.accept()).await;
+        (server, res)
+    });
     let peer = Peer {
         addr,
         key: other.public_key(),
@@ -238,7 +255,22 @@ async fn unknown_server_key_is_refused() {
         client_res,
         Ok(Err(SessionError::Connection(_) | SessionError::Connect(_)))
     ));
-    let _ = server_task.await;
+    let real_peer = Peer {
+        addr,
+        key: win.public_key(),
+    };
+    let Ok(Ok(trusted_client)) = timeout(Duration::from_secs(3), connect(&mac, &real_peer)).await
+    else {
+        assert_eq!("valid peer failed after mismatch check", "");
+        return;
+    };
+    let Ok((server, Ok(Ok(accepted)))) = server_task.await else {
+        assert_eq!("server accept failed", "");
+        return;
+    };
+    trusted_client.close();
+    accepted.close();
+    server.close();
 }
 
 #[tokio::test]

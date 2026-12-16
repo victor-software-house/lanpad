@@ -1,0 +1,298 @@
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6};
+use std::time::Duration;
+
+use lanpad_protocol::protocol::{
+    Buttons, ContactFrame, Contacts, KeyEvent, KeySet, ReturnRequest, StreamMessage,
+};
+use lanpad_session::{
+    Identity, Peer, Server, Session, SessionConfig, SessionError, accept, connect,
+    connect_with_config,
+};
+use tokio::time::{sleep, timeout};
+
+use crate::common::localhost_any;
+
+async fn connect_retry(mac: &Identity, peer: &Peer) -> Result<Session, SessionError> {
+    let mut attempt = 0_u8;
+    loop {
+        match timeout(Duration::from_secs(2), connect(mac, peer)).await {
+            Ok(Ok(session)) => return Ok(session),
+            Ok(Err(err)) if attempt < 15 => {
+                attempt = attempt.saturating_add(1);
+                sleep(Duration::from_millis(15)).await;
+                let _ = err;
+            }
+            Ok(Err(err)) => return Err(err),
+            Err(_) => {
+                return Err(SessionError::InvalidConfig("connect retry timed out"));
+            }
+        }
+    }
+}
+
+async fn run_split_server(server: Server) -> Result<(), &'static str> {
+    let Ok(srv) = server.accept().await else {
+        return Err("accept failed");
+    };
+    if !format!("{srv:?}").contains("Session")
+        || srv.remote_addr().ip() != IpAddr::V4(Ipv4Addr::LOCALHOST)
+    {
+        return Err("unexpected session metadata");
+    }
+    let parts = srv.split();
+    if !format!("{parts:?}").contains("SessionParts")
+        || !format!("{:?}", parts.contacts).contains("ContactChannel")
+        || !format!("{:?}", parts.control_tx).contains("ControlSender")
+        || !format!("{:?}", parts.control_rx).contains("ControlReceiver")
+    {
+        return Err("unexpected debug formatting");
+    }
+    let mut rx = parts.control_rx;
+    let mut tx = parts.control_tx;
+    let Ok(StreamMessage::Key(KeyEvent::Down {
+        usage: 0x05,
+        at_us: _,
+    })) = rx.recv_stream().await
+    else {
+        return Err("unexpected stream message");
+    };
+    let ret = ReturnRequest {
+        epoch: 7,
+        edge_pos: 123,
+    };
+    if tx.send_return(&ret).await.is_err() {
+        return Err("send_return failed");
+    }
+    let Ok(Ok(frame)) = timeout(Duration::from_secs(3), parts.contacts.recv_frame()).await else {
+        return Err("recv_frame failed");
+    };
+    if frame.epoch != 7 || frame.seq != 1 {
+        return Err("unexpected frame");
+    }
+    server.close();
+    Ok(())
+}
+
+#[tokio::test]
+async fn config_validates_idle_timeouts_and_allows_none() {
+    let Ok(mac) = Identity::ephemeral() else {
+        assert_eq!("mac identity failed", "");
+        return;
+    };
+    let Ok(win) = Identity::ephemeral() else {
+        assert_eq!("win identity failed", "");
+        return;
+    };
+    let peer = Peer {
+        addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9),
+        key: win.public_key(),
+    };
+
+    let over_u64 = SessionConfig {
+        max_idle_timeout: Some(Duration::MAX),
+        ..SessionConfig::default()
+    };
+    assert!(matches!(
+        connect_with_config(&mac, &peer, over_u64).await,
+        Err(SessionError::InvalidConfig(_))
+    ));
+
+    let over_varint = SessionConfig {
+        max_idle_timeout: Some(Duration::from_millis(1_u64 << 62)),
+        ..SessionConfig::default()
+    };
+    assert!(matches!(
+        connect_with_config(&mac, &peer, over_varint).await,
+        Err(SessionError::InvalidConfig(_))
+    ));
+
+    let no_idle = SessionConfig {
+        keep_alive_interval: None,
+        max_idle_timeout: None,
+        ..SessionConfig::default()
+    };
+    let bound = Server::bind(localhost_any(), &win, &[mac.public_key()], no_idle);
+    assert_eq!(bound.as_ref().err().map(ToString::to_string), None);
+    if let Ok(srv) = bound {
+        assert!(format!("{srv:?}").contains("Server"));
+        srv.close();
+        assert!(!matches!(
+            timeout(Duration::from_millis(100), srv.accept()).await,
+            Ok(Ok(_))
+        ));
+    }
+}
+
+#[tokio::test]
+async fn split_channels_debug_and_oversized_bulk_behave() {
+    let Ok(mac) = Identity::ephemeral() else {
+        assert_eq!("mac identity failed", "");
+        return;
+    };
+    let Ok(win) = Identity::ephemeral() else {
+        assert_eq!("win identity failed", "");
+        return;
+    };
+    let Ok(server) = Server::bind(
+        localhost_any(),
+        &win,
+        &[mac.public_key()],
+        SessionConfig::default(),
+    ) else {
+        assert_eq!("server bind failed", "");
+        return;
+    };
+    let Ok(addr) = server.local_addr() else {
+        assert_eq!("local_addr failed", "");
+        return;
+    };
+    let server_task = tokio::spawn(run_split_server(server));
+
+    let peer = Peer {
+        addr,
+        key: win.public_key(),
+    };
+    let Ok(Ok(client)) = timeout(Duration::from_secs(5), connect(&mac, &peer)).await else {
+        assert_eq!("connect failed", "");
+        return;
+    };
+    let client_parts = client.split();
+    let mut c_tx = client_parts.control_tx;
+    let mut c_rx = client_parts.control_rx;
+    let key_msg = StreamMessage::Key(KeyEvent::Down {
+        usage: 0x05,
+        at_us: 42,
+    });
+    assert_eq!(
+        c_tx.send_stream(&key_msg)
+            .await
+            .err()
+            .map(|e| e.to_string()),
+        None
+    );
+    assert_eq!(
+        c_rx.recv_return().await.ok(),
+        Some(ReturnRequest {
+            epoch: 7,
+            edge_pos: 123,
+        })
+    );
+    let frame = ContactFrame {
+        epoch: 7,
+        seq: 1,
+        at_us: 99,
+        sent_keys: 1,
+        contacts: Contacts::new(),
+        buttons: Buttons::EMPTY,
+        keys_held: KeySet::new(),
+    };
+    assert_eq!(
+        client_parts
+            .contacts
+            .send_frame(&frame)
+            .err()
+            .map(|e| e.to_string()),
+        None
+    );
+    let Ok(bulk_tx) = client_parts.contacts.open_bulk_sender().await else {
+        assert_eq!("open_bulk_sender failed", "");
+        return;
+    };
+    assert!(format!("{bulk_tx:?}").contains("BulkSender"));
+    let huge = vec![0_u8; 32 * 1024 * 1024 + 1];
+    assert!(matches!(
+        bulk_tx.send_all(&huge).await,
+        Err(SessionError::FrameTooLarge { len: _, max: _ })
+    ));
+    assert_eq!(server_task.await.ok(), Some(Ok(())));
+}
+
+#[tokio::test]
+async fn session_direct_bulk_and_single_accept_helper_work() {
+    let Ok(mac) = Identity::ephemeral() else {
+        assert_eq!("mac identity failed", "");
+        return;
+    };
+    let Ok(win) = Identity::ephemeral() else {
+        assert_eq!("win identity failed", "");
+        return;
+    };
+    let Ok(probe) = Server::bind(
+        localhost_any(),
+        &win,
+        &[mac.public_key()],
+        SessionConfig::default(),
+    ) else {
+        assert_eq!("probe bind failed", "");
+        return;
+    };
+    let Ok(port) = probe.local_addr().map(|a| a.port()) else {
+        assert_eq!("port failed", "");
+        return;
+    };
+    probe.close();
+    drop(probe);
+
+    let bind_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
+    let win_accept = win.clone();
+    let mac_key = mac.public_key();
+    let server_task = tokio::spawn(async move {
+        let Ok(srv) = accept(bind_addr, &win_accept, &[mac_key]).await else {
+            return Err("accept helper failed");
+        };
+        let Ok(bulk_rx) = srv.accept_bulk().await else {
+            return Err("accept_bulk failed");
+        };
+        if !format!("{bulk_rx:?}").contains("BulkReceiver") {
+            return Err("unexpected BulkReceiver debug");
+        }
+        let Ok(bytes) = bulk_rx.read_all().await else {
+            return Err("read_all failed");
+        };
+        Ok((srv, bytes))
+    });
+
+    let peer = Peer {
+        addr: bind_addr,
+        key: win.public_key(),
+    };
+    let Ok(client) = connect_retry(&mac, &peer).await else {
+        assert_eq!("connect failed", "");
+        return;
+    };
+    let Ok(bulk_tx) = client.open_bulk_sender().await else {
+        assert_eq!("open_bulk_sender failed", "");
+        return;
+    };
+    let payload = b"clipboard".to_vec();
+    assert_eq!(
+        bulk_tx
+            .send_all(&payload)
+            .await
+            .err()
+            .map(|e| e.to_string()),
+        None
+    );
+
+    let Ok(Ok((srv, got))) = server_task.await else {
+        assert_eq!("server task failed", "");
+        return;
+    };
+    assert_eq!(got, payload);
+    client.close();
+    srv.close();
+}
+
+#[tokio::test]
+async fn ipv6_peer_unreachable_returns_connect_or_io_error() {
+    let Ok(mac) = Identity::ephemeral() else {
+        assert_eq!("mac identity failed", "");
+        return;
+    };
+    let peer = Peer {
+        addr: SocketAddr::V6(SocketAddrV6::new(Ipv6Addr::LOCALHOST, 1, 0, 0)),
+        key: mac.public_key(),
+    };
+    let res = timeout(Duration::from_millis(250), connect(&mac, &peer)).await;
+    assert!(!matches!(res, Ok(Ok(_))));
+}

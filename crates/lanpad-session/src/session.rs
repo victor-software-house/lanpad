@@ -9,11 +9,12 @@ use lanpad_protocol::protocol::{
     ContactFrame, Decode, Encode, ReturnRequest, Setup, StreamMessage,
 };
 use quinn::{
-    ClientConfig, Connection, Endpoint, ReadError, ReadExactError, RecvStream, SendStream,
-    ServerConfig, TokioRuntime, WriteError,
+    ClientConfig, Connection, Endpoint, Incoming, ReadError, ReadExactError, RecvStream,
+    SendStream, ServerConfig, TokioRuntime, WriteError,
 };
 use rustls::pki_types::CertificateDer;
-use tokio::time::sleep;
+use tokio::task::JoinSet;
+use tokio::time::{sleep, timeout};
 
 use crate::config::{Peer, SessionConfig, build_endpoint_config, build_transport_config};
 use crate::error::SessionError;
@@ -27,6 +28,8 @@ const LOW_STREAM_PRIORITY: i32 = i32::MIN;
 const KEY_STREAM_READ_LIMIT: usize = MAX_CONTROL_FRAME_BYTES;
 const CONTROL_STREAM_MAGIC: u8 = 0x4c;
 const CONTROL_STREAM_ACK: u8 = 0x41;
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_PENDING_HANDSHAKES: usize = 32;
 
 /// Bound server endpoint accepting mutually authenticated peer sessions.
 pub struct Server {
@@ -80,42 +83,65 @@ impl Server {
 
     /// Accepts the next authenticated [`Session`] from a paired peer.
     ///
+    /// Failed, untrusted, or stalled handshakes are discarded without stopping
+    /// the listener.
+    ///
     /// # Errors
     ///
-    /// Returns [`SessionError`] if the endpoint closes, authentication fails,
-    /// or stream setup fails.
+    /// Returns [`SessionError`] if the server endpoint closes.
     pub async fn accept(&self) -> Result<Session, SessionError> {
-        let incoming =
-            self.endpoint.accept().await.ok_or_else(|| {
-                io::Error::new(io::ErrorKind::BrokenPipe, "server endpoint closed")
-            })?;
-        let conn = incoming.await?;
-        let (mut send, mut recv) = conn.accept_bi().await?;
-        let _ = send.set_priority(HIGH_STREAM_PRIORITY);
-        let mut magic = [0_u8; 1];
-        recv.read_exact(&mut magic).await.map_err(map_read_err)?;
-        if magic != [CONTROL_STREAM_MAGIC] {
-            conn.close(0_u32.into(), b"invalid control preface");
-            return Err(
-                io::Error::new(io::ErrorKind::InvalidData, "invalid control preface").into(),
-            );
+        let mut pending = JoinSet::new();
+        loop {
+            tokio::select! {
+                maybe_incoming = self.endpoint.accept(), if pending.len() < MAX_PENDING_HANDSHAKES => {
+                    let Some(incoming) = maybe_incoming else {
+                        return Err(io::Error::new(
+                            io::ErrorKind::BrokenPipe,
+                            "server endpoint closed",
+                        )
+                        .into());
+                    };
+                    let config = self.config;
+                    let _ = pending.spawn(timeout(HANDSHAKE_TIMEOUT, establish_server_session(incoming, config)));
+                }
+                Some(done) = pending.join_next(), if !pending.is_empty() => {
+                    if let Ok(Ok(Ok(session))) = done {
+                        return Ok(session);
+                    }
+                }
+            }
         }
-        send.write_all(&[CONTROL_STREAM_ACK])
-            .await
-            .map_err(map_write_err)?;
-        Ok(Session {
-            conn,
-            ctrl_tx: send,
-            ctrl_rx: recv,
-            endpoint: None,
-            config: self.config,
-        })
     }
 
     /// Closes the server endpoint and rejects further connections.
     pub fn close(&self) {
         self.endpoint.close(0_u32.into(), b"server shutdown");
     }
+}
+
+async fn establish_server_session(
+    incoming: Incoming,
+    config: SessionConfig,
+) -> Result<Session, SessionError> {
+    let conn = incoming.await?;
+    let (mut send, mut recv) = conn.accept_bi().await?;
+    let _ = send.set_priority(HIGH_STREAM_PRIORITY);
+    let mut magic = [0_u8; 1];
+    recv.read_exact(&mut magic).await.map_err(map_read_err)?;
+    if magic != [CONTROL_STREAM_MAGIC] {
+        conn.close(0_u32.into(), b"invalid control preface");
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid control preface").into());
+    }
+    send.write_all(&[CONTROL_STREAM_ACK])
+        .await
+        .map_err(map_write_err)?;
+    Ok(Session {
+        conn,
+        ctrl_tx: send,
+        ctrl_rx: recv,
+        endpoint: None,
+        config,
+    })
 }
 
 /// Connects to `peer` using default [`SessionConfig`] settings.

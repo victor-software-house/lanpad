@@ -2,7 +2,7 @@ use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::{env, fs};
+use std::{env, fs, io};
 
 use lanpad_session::Identity;
 use tokio::net::UdpSocket;
@@ -24,6 +24,31 @@ impl ScratchDir {
 
     pub(crate) fn path(&self) -> &Path {
         &self.path
+    }
+
+    pub(crate) fn remove_private_key(&self) -> Result<(), io::Error> {
+        fs::remove_file(self.path.join("identity.key.der"))
+    }
+
+    pub(crate) fn remove_cert(&self) -> Result<(), io::Error> {
+        fs::remove_file(self.path.join("identity.crt.der"))
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn make_loose_private_key(&self) -> Result<(), io::Error> {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let key_path = self.path.join("identity.key.der");
+        fs::set_permissions(&key_path, fs::Permissions::from_mode(0o644))?;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn private_key_mode(&self) -> Result<u32, io::Error> {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let meta = fs::metadata(self.path.join("identity.key.der"))?;
+        Ok(meta.permissions().mode() & 0o777)
     }
 }
 

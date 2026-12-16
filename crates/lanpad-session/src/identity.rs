@@ -135,14 +135,19 @@ impl Identity {
     ///
     /// Returns [`IdentityError`] if reading, generating, or writing fails.
     pub fn load_or_create(dir: &Path) -> Result<Self, IdentityError> {
-        match Self::load(dir) {
-            Ok(identity) => Ok(identity),
-            Err(IdentityError::Io(err)) if err.kind() == io::ErrorKind::NotFound => {
+        let cert_exists = dir.join(CERT_FILE_NAME).try_exists()?;
+        let key_exists = dir.join(KEY_FILE_NAME).try_exists()?;
+        match (cert_exists, key_exists) {
+            (true, true) => Self::load(dir),
+            (false, false) => {
                 let identity = Self::ephemeral()?;
                 identity.save(dir)?;
                 Ok(identity)
             }
-            Err(err) => Err(err),
+            _ => Err(IdentityError::Io(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "incomplete identity files in directory",
+            ))),
         }
     }
 
@@ -164,9 +169,11 @@ impl Identity {
     /// Returns [`IdentityError::Io`] if writing or setting permissions fails.
     pub fn save(&self, dir: &Path) -> Result<(), IdentityError> {
         fs::create_dir_all(dir)?;
-        fs::write(dir.join(CERT_FILE_NAME), &self.cert_der)?;
         let key_path = dir.join(KEY_FILE_NAME);
         write_private_key(&key_path, &self.key_der)?;
+        let cert_tmp = dir.join("identity.crt.der.tmp");
+        fs::write(&cert_tmp, &self.cert_der)?;
+        fs::rename(&cert_tmp, dir.join(CERT_FILE_NAME))?;
         Ok(())
     }
 
@@ -189,19 +196,30 @@ impl Identity {
 #[cfg(unix)]
 fn write_private_key(path: &Path, key_der: &[u8]) -> Result<(), io::Error> {
     use std::io::Write as _;
-    use std::os::unix::fs::OpenOptionsExt as _;
+    use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 
+    let tmp_path = path.with_extension("der.tmp");
+    if let Err(err) = fs::remove_file(&tmp_path)
+        && err.kind() != io::ErrorKind::NotFound
+    {
+        return Err(err);
+    }
     let mut file = fs::OpenOptions::new()
-        .create(true)
-        .truncate(true)
+        .create_new(true)
         .write(true)
         .mode(0o600)
-        .open(path)?;
+        .open(&tmp_path)?;
+    file.set_permissions(fs::Permissions::from_mode(0o600))?;
     file.write_all(key_der)?;
+    drop(file);
+    fs::rename(&tmp_path, path)?;
     Ok(())
 }
 
 #[cfg(not(unix))]
 fn write_private_key(path: &Path, key_der: &[u8]) -> Result<(), io::Error> {
-    fs::write(path, key_der)
+    let tmp_path = path.with_extension("der.tmp");
+    fs::write(&tmp_path, key_der)?;
+    fs::rename(&tmp_path, path)?;
+    Ok(())
 }
