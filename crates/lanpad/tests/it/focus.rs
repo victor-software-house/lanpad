@@ -350,7 +350,7 @@ fn receiver_drops_stale_press_releases_once_and_resyncs_without_stuck_key() {
     assert_eq!(win.held_keys().as_slice(), &[0x05]);
 
     let stale_at_us = 2_000;
-    let stale_recv_at_us = stale_at_us + DEFAULT_MAX_KEY_AGE_US + 1;
+    let stale_recv_at_us = stale_at_us + DEFAULT_MAX_KEY_AGE_US + 10_000;
     let k1_stale = KeyEvent::Down {
         usage: 0x04,
         at_us: stale_at_us,
@@ -484,4 +484,152 @@ fn receiver_leave_loss_and_reconnect_drop_held_input() {
     assert_eq!(win.conn(), Some(3));
     assert_eq!(win.active_epoch(), None);
     assert!(win.held_keys().is_empty());
+}
+
+#[test]
+fn receiver_resync_keys_omits_keys_already_pressed_during_resync() {
+    let mut win = ReceiverState::new();
+    let _ = win.on_connect(1);
+    let _ = win.on_stream(
+        1,
+        StreamMessage::Enter {
+            epoch: 1,
+            edge_pos: 0,
+        },
+        1_000,
+    );
+
+    let _ = win.on_stream(
+        1,
+        StreamMessage::Key(KeyEvent::Down {
+            usage: 0x05,
+            at_us: 1_000,
+        }),
+        1_000,
+    );
+
+    let stale_at_us = 2_000;
+    let stale_recv_at_us = stale_at_us + DEFAULT_MAX_KEY_AGE_US + 10_000;
+    let stale_fx = win.on_stream(
+        1,
+        StreamMessage::Key(KeyEvent::Down {
+            usage: 0x04,
+            at_us: stale_at_us,
+        }),
+        stale_recv_at_us,
+    );
+    assert!(stale_fx.release_all);
+    assert!(win.is_resyncing());
+
+    let fresh_fx = win.on_stream(
+        1,
+        StreamMessage::Key(KeyEvent::Down {
+            usage: 0x06,
+            at_us: stale_recv_at_us,
+        }),
+        stale_recv_at_us,
+    );
+    assert_eq!(fresh_fx.key_down, Some(0x06));
+    assert_eq!(win.got_keys(), 3);
+
+    let mut frame_keys = KeySet::new();
+    assert_eq!(frame_keys.insert(0x05), Ok(true));
+    assert_eq!(frame_keys.insert(0x06), Ok(true));
+    let sync_fx = win.on_datagram(
+        1,
+        ContactFrame {
+            epoch: 1,
+            seq: 1,
+            at_us: stale_recv_at_us,
+            sent_keys: 3,
+            contacts: Contacts::new(),
+            buttons: Buttons::EMPTY,
+            keys_held: frame_keys,
+        },
+    );
+
+    assert_eq!(sync_fx.resync_keys.as_slice(), &[0x05]);
+    assert_eq!(win.held_keys().as_slice(), &[0x05, 0x06]);
+    assert!(!win.is_resyncing());
+}
+
+#[test]
+fn receiver_clock_offset_resets_on_enter_and_tracks_positive_drift() {
+    let mut win = ReceiverState::with_max_key_age_us(3);
+    let _ = win.on_connect(1);
+    let _ = win.on_stream(
+        1,
+        StreamMessage::Enter {
+            epoch: 1,
+            edge_pos: 0,
+        },
+        100,
+    );
+
+    let k1 = win.on_stream(
+        1,
+        StreamMessage::Key(KeyEvent::Down {
+            usage: 0x04,
+            at_us: 100,
+        }),
+        100,
+    );
+    assert_eq!(k1.key_down, Some(0x04));
+
+    let _ = win.on_stream(
+        1,
+        StreamMessage::Key(KeyEvent::Up {
+            usage: 0x04,
+            at_us: 101,
+        }),
+        102,
+    );
+    let k2 = win.on_stream(
+        1,
+        StreamMessage::Key(KeyEvent::Down {
+            usage: 0x05,
+            at_us: 102,
+        }),
+        104,
+    );
+    assert_eq!(k2.key_down, Some(0x05));
+
+    let _ = win.on_stream(
+        1,
+        StreamMessage::Key(KeyEvent::Up {
+            usage: 0x05,
+            at_us: 103,
+        }),
+        106,
+    );
+    let k3 = win.on_stream(
+        1,
+        StreamMessage::Key(KeyEvent::Down {
+            usage: 0x06,
+            at_us: 104,
+        }),
+        108,
+    );
+    assert_eq!(k3.key_down, Some(0x06));
+
+    let _ = win.on_stream(1, StreamMessage::Leave { epoch: 1 }, 110);
+    let _ = win.on_stream(
+        1,
+        StreamMessage::Enter {
+            epoch: 2,
+            edge_pos: 0,
+        },
+        120,
+    );
+
+    let after_idle = win.on_stream(
+        1,
+        StreamMessage::Key(KeyEvent::Down {
+            usage: 0x07,
+            at_us: 1_000,
+        }),
+        501_000,
+    );
+    assert_eq!(after_idle.key_down, Some(0x07));
+    assert!(!after_idle.release_all);
 }

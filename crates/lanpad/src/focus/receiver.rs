@@ -179,6 +179,7 @@ impl ReceiverState {
                 self.active = Some(epoch);
                 self.last_seq = 0;
                 self.got_keys = 0;
+                self.min_clock_offset_us = None;
                 ReceiverEffects::default()
             }
             StreamMessage::Leave { epoch: _ } => {
@@ -232,9 +233,15 @@ impl ReceiverState {
             ..ReceiverEffects::default()
         };
         if self.resync && frame.sent_keys == self.got_keys {
+            let mut missing = KeySet::new();
+            for &usage in &frame.keys_held {
+                if !self.held_keys.contains(usage) {
+                    let _inserted = missing.insert(usage);
+                }
+            }
             self.held_keys = frame.keys_held;
             self.resync = false;
-            effects.resync_keys = frame.keys_held;
+            effects.resync_keys = missing;
         }
         effects
     }
@@ -263,7 +270,7 @@ impl ReceiverState {
         let offset = i128::from(recv_at_us).saturating_sub(i128::from(sent_at_us));
         let min_offset = self
             .min_clock_offset_us
-            .map_or(offset, |prev| prev.min(offset));
+            .map_or(offset, |prev| prev.saturating_add(1).min(offset));
         self.min_clock_offset_us = Some(min_offset);
         let age = offset.saturating_sub(min_offset);
         u64::try_from(age).unwrap_or(u64::MAX)
