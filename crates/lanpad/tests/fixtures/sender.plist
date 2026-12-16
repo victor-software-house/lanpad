@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>dev.vsh.lanpad.sender</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/lanpad</string>
+    <string>send</string>
+    <string>vitim&amp;friends&lt;1&gt;</string>
+    <string>--edge</string>
+    <string>top</string>
+    <string>--keymap</string>
+    <string>smart</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ProcessType</key>
+  <string>Interactive</string>
+  <key>StandardOutPath</key>
+  <string>/tmp/lanpad-logs/lanpad-sender.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>/tmp/lanpad-logs/lanpad-sender.err.log</string>
+</dict>
+</plist>

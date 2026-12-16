@@ -26,6 +26,15 @@ impl ScratchDir {
         &self.path
     }
 
+    pub(crate) fn write_text(&self, name: &str, text: &str) -> Result<(), io::Error> {
+        fs::create_dir_all(&self.path)?;
+        fs::write(self.path.join(name), text)
+    }
+
+    pub(crate) fn read_text(&self, name: &str) -> Result<String, io::Error> {
+        fs::read_to_string(self.path.join(name))
+    }
+
     pub(crate) fn remove_private_key(&self) -> Result<(), io::Error> {
         fs::remove_file(self.path.join("identity.key.der"))
     }

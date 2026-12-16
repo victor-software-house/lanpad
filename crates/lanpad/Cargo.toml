@@ -22,6 +22,10 @@ lanpad-session.workspace = true
 [lints]
 workspace = true
 
+[[bin]]
+name = "lanpad"
+path = "src/main.rs"
+
 [[test]]
 name = "it"
 path = "tests/it/main.rs"
