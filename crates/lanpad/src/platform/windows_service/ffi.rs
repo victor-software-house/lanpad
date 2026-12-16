@@ -58,6 +58,13 @@ pub(super) struct ServiceTableEntryW {
 }
 
 #[repr(C)]
+pub(super) struct SecurityAttributes {
+    pub(super) n_length: u32,
+    pub(super) lp_security_descriptor: *mut c_void,
+    pub(super) b_inherit_handle: i32,
+}
+
+#[repr(C)]
 struct StartupBlock {
     cb: u32,
     lp_reserved: *mut u16,
@@ -106,6 +113,7 @@ unsafe extern "system" {
     fn TerminateProcess(handle: *mut c_void, exit_code: u32) -> i32;
     fn OpenEventW(access: u32, inherit: i32, name: *const u16) -> *mut c_void;
     fn SetEvent(handle: *mut c_void) -> i32;
+    pub(super) fn CreateDirectoryW(path: *const u16, attrs: *mut SecurityAttributes) -> i32;
 }
 
 #[expect(unsafe_code, reason = "Win32 advapi32 service and token bindings")]
@@ -188,6 +196,18 @@ unsafe extern "system" {
         out_owner: *mut *mut c_void,
         defaulted: *mut i32,
     ) -> i32;
+    pub(super) fn GetNamedSecurityInfoW(
+        name: *const u16,
+        obj_form: u32,
+        sec_flags: u32,
+        owner: *mut *mut c_void,
+        group: *mut *mut c_void,
+        dacl: *mut *mut c_void,
+        sacl: *mut *mut c_void,
+        sd: *mut *mut c_void,
+    ) -> u32;
+    pub(super) fn ConvertStringSidToSidW(text: *const u16, out_sid: *mut *mut c_void) -> i32;
+    pub(super) fn EqualSid(sid1: *mut c_void, sid2: *mut c_void) -> i32;
     pub(super) fn SetNamedSecurityInfoW(
         name: *mut u16,
         obj_form: u32,
