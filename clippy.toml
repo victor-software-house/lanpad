@@ -7,3 +7,16 @@ allow-expect-in-tests = true
 allow-panic-in-tests = true
 # Common acronyms allowed unbackticked in doc comments; ".." keeps Clippy's defaults.
 doc-valid-idents = ["QoS", ".."]
+# A crate whose tokio lacks the `sync` feature cannot resolve the tokio paths
+# below. An example is a workspace member checked alone with `cargo clippy -p`.
+# Each path therefore sets `allow-invalid = true`.
+await-holding-invalid-types = [
+    { path = "tokio::sync::MutexGuard", allow-invalid = true },
+    { path = "tokio::sync::RwLockReadGuard", allow-invalid = true },
+    { path = "tokio::sync::RwLockWriteGuard", allow-invalid = true },
+]
+
+[[disallowed-methods]]
+path = "tokio::sync::mpsc::unbounded_channel"
+allow-invalid = true
+reason = "no backpressure; use a bounded channel"

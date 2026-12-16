@@ -1,0 +1,95 @@
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::{env, fs};
+
+use lanpad_session::Identity;
+use tokio::net::UdpSocket;
+use tokio::task::JoinHandle;
+
+#[derive(Debug)]
+pub(crate) struct ScratchDir {
+    path: PathBuf,
+}
+
+impl ScratchDir {
+    pub(crate) fn new(label: &str, id: &Identity) -> Self {
+        let hex: String = id.public_key().to_string();
+        let suffix = hex.split(':').nth(1).unwrap_or("tmp");
+        let path = env::temp_dir().join(format!("lanpad-test-{label}-{suffix}"));
+        let _ = fs::remove_dir_all(&path);
+        Self { path }
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+pub(crate) fn localhost_any() -> SocketAddr {
+    SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))
+}
+
+#[derive(Debug)]
+pub(crate) struct LossyUdpProxy {
+    pub(crate) listen_addr: SocketAddr,
+    pub(crate) drop_client_to_server: Arc<AtomicUsize>,
+    task: JoinHandle<()>,
+}
+
+impl Drop for LossyUdpProxy {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl LossyUdpProxy {
+    pub(crate) async fn spawn(server_addr: SocketAddr) -> Option<Self> {
+        let client_facing = UdpSocket::bind(localhost_any()).await.ok()?;
+        let server_facing = UdpSocket::bind(localhost_any()).await.ok()?;
+        let listen_addr = client_facing.local_addr().ok()?;
+        server_facing.connect(server_addr).await.ok()?;
+
+        let drop_client_to_server = Arc::new(AtomicUsize::new(0));
+        let drop_counter = Arc::clone(&drop_client_to_server);
+        let task = tokio::spawn(async move {
+            let mut client_addr: Option<SocketAddr> = None;
+            let mut c_buf = [0_u8; 4096];
+            let mut s_buf = [0_u8; 4096];
+            loop {
+                tokio::select! {
+                    Ok((len, src)) = client_facing.recv_from(&mut c_buf) => {
+                        client_addr = Some(src);
+                        let drop = drop_counter
+                            .try_update(Ordering::Relaxed, Ordering::Relaxed, |rem| {
+                                rem.checked_sub(1)
+                            })
+                            .is_ok();
+                        if !drop {
+                            let _ = server_facing.send(&c_buf[..len]).await;
+                        }
+                    }
+                    Ok(len) = server_facing.recv(&mut s_buf) => {
+                        if let Some(addr) = client_addr {
+                            let _ = client_facing.send_to(&s_buf[..len], addr).await;
+                        }
+                    }
+                    else => break,
+                }
+            }
+        });
+
+        Some(Self {
+            listen_addr,
+            drop_client_to_server,
+            task,
+        })
+    }
+}

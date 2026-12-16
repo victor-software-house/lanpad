@@ -157,8 +157,8 @@ Cite the design text that changed.
 `/pstack:maintain-formal-verification-skill` brings the model back in line after changes that skipped this skill, such as a merge.
 
 [focus-tla]: ../../../model/Focus.tla
-[focus-rs]: ../../../crates/lanpad/src/focus.rs
-[receiver-rs]: ../../../crates/lanpad/src/focus/receiver.rs
+[focus-rs]: ../../../crates/lanpad-protocol/src/focus.rs
+[receiver-rs]: ../../../crates/lanpad-protocol/src/focus/receiver.rs
 [keys-cfg]: ../../../model/Keys.cfg
 [contacts-cfg]: ../../../model/Contacts.cfg
 [model-sh]: ../../../mise-tasks/check/model.sh

@@ -10,6 +10,24 @@ license = "MIT"
 repository = "https://github.com/victor-software-house/lanpad"
 readme = "README.md"
 
+[workspace.dependencies]
+lanpad-protocol = { path = "crates/lanpad-protocol", version = "=0.0.0" }
+lanpad-session = { path = "crates/lanpad-session", version = "=0.0.0" }
+
+bytes = { version = "1.12.2", default-features = false, features = ["std"] }
+quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+rcgen = { version = "0.14.12", default-features = false, features = ["crypto", "ring"] }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std"] }
+thiserror = { version = "2.0.21", default-features = false, features = ["std"] }
+tokio = { version = "1.54.2", default-features = false, features = [
+  "macros",
+  "net",
+  "rt",
+  "rt-multi-thread",
+  "sync",
+  "time"
+] }
+
 [workspace.lints.rust]
 # deny instead of forbid, because forbid refuses the item-level
 # #[expect(unsafe_code, reason = "...")] that a justified exception carries.
@@ -124,6 +142,10 @@ absolute_paths = "deny"
 # Duplicate versions come from transitive dependencies the crate does not
 # control; cargo-deny fails on them (`bans.multiple-versions`).
 multiple_crate_versions = "allow"
+
+# Keep only line tables in dev builds to cut link and rebuild time.
+[profile.dev]
+debug = "line-tables-only"
 
 # Compile insta and its diff engine with optimizations in debug tests so
 # snapshot diffs stay fast. Cargo ignores dependency profiles for consumers.
