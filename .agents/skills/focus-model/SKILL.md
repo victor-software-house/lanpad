@@ -44,6 +44,8 @@ A failure means the design, or later the code, can do the harm in the last colum
 | Stale input is dropped, item 3 | `Connect` and `DeliverStream` drop the old connection's state and messages | `ReceiverState::on_connect` and `ReceiverState::on_stream` in [receiver.rs][receiver-rs] |
 | Knowing the link is gone without polling | Weak fairness on `MacLoses` and `WinLoses` in `Spec` | Transport connection lifecycle feeding `ConnectionLost` and `on_connection_lost` |
 
+During resync completion, `resync_keys` emits only keys not already pressed in `held_keys` while aligning `held_keys` with `frame.keys_held`.
+
 The checks run from [model/Keys.cfg][keys-cfg] and [model/Contacts.cfg][contacts-cfg].
 [mise-tasks/check/model.sh][model-sh] runs them, and [mise.model.toml][mise-model] pins Java and TLC.
 

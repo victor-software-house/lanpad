@@ -6,6 +6,9 @@ use crate::protocol::{
 /// Default age limit (250 ms) beyond which a delayed key press is dropped.
 pub const DEFAULT_MAX_KEY_AGE_US: u64 = 250_000;
 
+/// Maximum clock skew drift compensated per second (200 ppm).
+const MAX_CLOCK_DRIFT_PPM: i128 = 200;
+
 /// Input injection actions emitted by [`ReceiverState`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ReceiverEffects {
@@ -56,6 +59,7 @@ pub struct ReceiverState {
     got_keys: u32,
     resync: bool,
     min_clock_offset_us: Option<i128>,
+    last_recv_at_us: Option<u64>,
     max_key_age_us: u64,
 }
 
@@ -85,6 +89,7 @@ impl ReceiverState {
             got_keys: 0,
             resync: false,
             min_clock_offset_us: None,
+            last_recv_at_us: None,
             max_key_age_us,
         }
     }
@@ -180,6 +185,7 @@ impl ReceiverState {
                 self.last_seq = 0;
                 self.got_keys = 0;
                 self.min_clock_offset_us = None;
+                self.last_recv_at_us = None;
                 ReceiverEffects::default()
             }
             StreamMessage::Leave { epoch: _ } => {
@@ -264,13 +270,20 @@ impl ReceiverState {
         self.got_keys = 0;
         self.resync = false;
         self.min_clock_offset_us = None;
+        self.last_recv_at_us = None;
     }
 
     fn observe_offset(&mut self, sent_at_us: u64, recv_at_us: u64) -> u64 {
         let offset = i128::from(recv_at_us).saturating_sub(i128::from(sent_at_us));
+        let allowance = self.last_recv_at_us.map_or(1, |last| {
+            i128::from(recv_at_us.saturating_sub(last)).saturating_mul(MAX_CLOCK_DRIFT_PPM)
+                / 1_000_000
+                + 1
+        });
+        self.last_recv_at_us = Some(recv_at_us);
         let min_offset = self
             .min_clock_offset_us
-            .map_or(offset, |prev| prev.saturating_add(1).min(offset));
+            .map_or(offset, |prev| prev.saturating_add(allowance).min(offset));
         self.min_clock_offset_us = Some(min_offset);
         let age = offset.saturating_sub(min_offset);
         u64::try_from(age).unwrap_or(u64::MAX)

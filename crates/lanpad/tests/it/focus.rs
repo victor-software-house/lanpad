@@ -633,3 +633,49 @@ fn receiver_clock_offset_resets_on_enter_and_tracks_positive_drift() {
     assert_eq!(after_idle.key_down, Some(0x07));
     assert!(!after_idle.release_all);
 }
+
+#[test]
+fn receiver_clock_offset_tracks_low_rate_positive_drift() {
+    let mut win = ReceiverState::with_max_key_age_us(500);
+    let _ = win.on_connect(1);
+    let _ = win.on_stream(
+        1,
+        StreamMessage::Enter {
+            epoch: 1,
+            edge_pos: 0,
+        },
+        1_000,
+    );
+
+    let first = win.on_stream(
+        1,
+        StreamMessage::Key(KeyEvent::Down {
+            usage: 0x04,
+            at_us: 1_000,
+        }),
+        1_000,
+    );
+    assert_eq!(first.key_down, Some(0x04));
+
+    let after_gap = win.on_stream(
+        1,
+        StreamMessage::Key(KeyEvent::Down {
+            usage: 0x05,
+            at_us: 10_001_000,
+        }),
+        10_002_000,
+    );
+    assert_eq!(after_gap.key_down, Some(0x05));
+    assert!(!after_gap.release_all);
+
+    let stalled = win.on_stream(
+        1,
+        StreamMessage::Key(KeyEvent::Down {
+            usage: 0x06,
+            at_us: 10_002_000,
+        }),
+        10_305_000,
+    );
+    assert_eq!(stalled.key_down, None);
+    assert!(stalled.release_all);
+}
