@@ -1,5 +1,7 @@
-use std::ffi::{CStr, c_void};
-use std::ptr;
+use std::ffi::{CStr, OsStr, c_void};
+use std::os::windows::ffi::OsStrExt as _;
+use std::time::Duration;
+use std::{iter, process, ptr, thread};
 
 use lanpad_protocol::keymap::hid_to_ps2_scancode;
 use lanpad_protocol::protocol::MouseButton;
@@ -181,13 +183,21 @@ pub(super) type InjectSynthFn =
     unsafe extern "system" fn(*mut c_void, *const PointerInputUnion, u32) -> i32;
 pub(super) type DestroySynthFn = unsafe extern "system" fn(*mut c_void);
 
-#[expect(unsafe_code, reason = "Win32 kernel32 dynamic lookup and QPC")]
+#[expect(unsafe_code, reason = "Win32 kernel32 dynamic lookup, events, and QPC")]
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn LoadLibraryA(name: *const i8) -> *mut c_void;
     fn GetProcAddress(module: *mut c_void, proc_name: *const i8) -> *mut c_void;
     fn QueryPerformanceCounter(lp_performance_count: *mut i64) -> i32;
     fn QueryPerformanceFrequency(lp_frequency: *mut i64) -> i32;
+    fn CreateEventW(
+        attrs: *mut c_void,
+        manual_reset: i32,
+        initial_state: i32,
+        name: *const u16,
+    ) -> *mut c_void;
+    fn WaitForSingleObject(handle: *mut c_void, millis: u32) -> u32;
+    fn CloseHandle(handle: *mut c_void) -> i32;
 }
 
 #[expect(unsafe_code, reason = "Win32 user32 desktop, cursor, and SendInput")]
@@ -215,6 +225,40 @@ pub(super) fn enable_per_monitor_dpi() {
     // Safety: `-4` selects `DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2`.
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_PER_MONITOR_V2);
+    }
+}
+
+pub(super) fn create_stop_event() -> usize {
+    let name = format!(r"Global\lanpad-stop-{}", process::id());
+    let wide: Vec<u16> = OsStr::new(&name)
+        .encode_wide()
+        .chain(iter::once(0))
+        .collect();
+    #[expect(unsafe_code, reason = "Create named shutdown event for service stop")]
+    // Safety: `wide` is null-terminated.
+    let handle = unsafe { CreateEventW(ptr::null_mut(), 1, 0, wide.as_ptr()) };
+    if handle.is_null() { 0 } else { handle.expose_provenance() }
+}
+
+pub(super) fn wait_stop_event(raw_handle: usize, millis: u32) -> bool {
+    if raw_handle == 0 {
+        thread::sleep(Duration::from_millis(u64::from(millis)));
+        return false;
+    }
+    #[expect(unsafe_code, reason = "Wait on named receiver shutdown event")]
+    // Safety: `raw_handle` came from `create_stop_event` and stays open until closed.
+    let state =
+        unsafe { WaitForSingleObject(ptr::with_exposed_provenance_mut(raw_handle), millis) };
+    state == 0
+}
+
+pub(super) fn close_stop_event(raw_handle: usize) {
+    if raw_handle != 0 {
+        #[expect(unsafe_code, reason = "Close named shutdown event handle")]
+        // Safety: `raw_handle` came from `create_stop_event`.
+        unsafe {
+            let _ = CloseHandle(ptr::with_exposed_provenance_mut(raw_handle));
+        }
     }
 }
 

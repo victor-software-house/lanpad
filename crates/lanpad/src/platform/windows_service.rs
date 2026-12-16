@@ -19,7 +19,7 @@ use self::ffi::{
     SERVICE_RUNNING, SERVICE_START_PENDING, SERVICE_STOP_PENDING, SERVICE_STOPPED,
     SERVICE_WIN32_OWN_PROCESS, ServiceStatus, ServiceTableEntryW, SetServiceStatus,
     StartServiceCtrlDispatcherW, StartServiceW, WAIT_OBJECT_0, active_console_session, close_child,
-    close_svc_handle, last_error, spawn_in_session, terminate_and_close, to_wide, wait_object,
+    close_svc_handle, graceful_stop_and_close, last_error, spawn_in_session, to_wide, wait_object,
 };
 use self::security::{ensure_admin_only_data_dir, ensure_protected_install_location};
 use super::{PlatformError, quote_windows_arg};
@@ -303,11 +303,11 @@ fn run_console_broker(
 
         loop {
             if shut_rx.is_triggered() {
-                terminate_and_close(child);
+                graceful_stop_and_close(child);
                 return Ok(());
             }
             if active_console_session() != session_id {
-                terminate_and_close(child);
+                graceful_stop_and_close(child);
                 break;
             }
             if wait_object(child.h_process, 250) == WAIT_OBJECT_0 {

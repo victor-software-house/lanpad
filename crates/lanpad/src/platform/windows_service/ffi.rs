@@ -31,6 +31,7 @@ const TOKEN_DUPLICATE: u32 = 0x0002;
 const TOKEN_QUERY: u32 = 0x0008;
 const TOKEN_ASSIGN_PRIMARY: u32 = 0x0001;
 const TOKEN_ADJUST_SESSIONID: u32 = 0x0100;
+const EVENT_MODIFY_STATE: u32 = 0x0002;
 const TOKEN_ALL_PRIMARY: u32 =
     TOKEN_ASSIGN_PRIMARY | TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ADJUST_SESSIONID;
 const SECURITY_IMPERSONATION: i32 = 2;
@@ -103,6 +104,8 @@ unsafe extern "system" {
     fn WTSGetActiveConsoleSessionId() -> u32;
     fn WaitForSingleObject(handle: *mut c_void, millis: u32) -> u32;
     fn TerminateProcess(handle: *mut c_void, exit_code: u32) -> i32;
+    fn OpenEventW(access: u32, inherit: i32, name: *const u16) -> *mut c_void;
+    fn SetEvent(handle: *mut c_void) -> i32;
 }
 
 #[expect(unsafe_code, reason = "Win32 advapi32 service and token bindings")]
@@ -180,6 +183,11 @@ unsafe extern "system" {
         out_dacl: *mut *mut c_void,
         defaulted: *mut i32,
     ) -> i32;
+    pub(super) fn GetSecurityDescriptorOwner(
+        sd: *mut c_void,
+        out_owner: *mut *mut c_void,
+        defaulted: *mut i32,
+    ) -> i32;
     pub(super) fn SetNamedSecurityInfoW(
         name: *mut u16,
         obj_form: u32,
@@ -230,14 +238,38 @@ pub(super) fn wait_object(handle: *mut c_void, millis: u32) -> u32 {
     }
 }
 
-pub(super) fn terminate_and_close(rec: ChildProcRecord) {
+pub(super) fn graceful_stop_and_close(rec: ChildProcRecord) {
     if !rec.h_process.is_null() {
-        #[expect(unsafe_code, reason = "Stop session child process")]
-        // Safety: `h_process` is valid until closed below.
-        unsafe {
-            let _ = TerminateProcess(rec.h_process, 0);
+        let evt_name = format!(r"Global\lanpad-stop-{}", rec.dw_process_id);
+        let evt_w = to_wide(&evt_name);
+        #[expect(unsafe_code, reason = "Open named shutdown event for receiver child")]
+        // Safety: `evt_w` is null-terminated.
+        let evt = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, evt_w.as_ptr()) };
+        let mut exited = false;
+        if !evt.is_null() {
+            #[expect(
+                unsafe_code,
+                reason = "Signal receiver child to release input and exit"
+            )]
+            // Safety: `evt` is a valid event handle opened above.
+            unsafe {
+                let _ = SetEvent(evt);
+            }
+            #[expect(unsafe_code, reason = "Close shutdown event handle")]
+            // Safety: `evt` was opened above.
+            unsafe {
+                let _ = CloseHandle(evt);
+            }
+            exited = wait_object(rec.h_process, 1_500) == WAIT_OBJECT_0;
         }
-        let _ = wait_object(rec.h_process, 2_000);
+        if !exited {
+            #[expect(unsafe_code, reason = "Force-stop timed-out receiver child")]
+            // Safety: `h_process` is valid until closed below.
+            unsafe {
+                let _ = TerminateProcess(rec.h_process, 0);
+            }
+            let _ = wait_object(rec.h_process, 2_000);
+        }
     }
     close_child(rec);
 }

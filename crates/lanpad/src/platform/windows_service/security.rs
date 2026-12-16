@@ -3,15 +3,16 @@ use std::{env, fs, ptr};
 
 use super::PlatformError;
 use super::ffi::{
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityDescriptorDacl, LocalFree,
-    SetNamedSecurityInfoW, last_error, to_wide,
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityDescriptorDacl,
+    GetSecurityDescriptorOwner, LocalFree, SetNamedSecurityInfoW, last_error, to_wide,
 };
 
 const SDDL_REVISION_1: u32 = 1;
 const SE_FILE_OBJECT: u32 = 1;
+const OWNER_SECURITY_INFORMATION: u32 = 0x0000_0001;
 const DACL_SECURITY_INFORMATION: u32 = 0x0000_0004;
 const PROTECTED_DACL_SECURITY_INFORMATION: u32 = 0x8000_0000;
-const ADMIN_ONLY_SDDL: &str = "D:P(A;OICI;FA;;;S-1-5-18)(A;OICI;FA;;;S-1-5-32-544)";
+const ADMIN_ONLY_SDDL: &str = "O:S-1-5-32-544D:P(A;OICI;FA;;;S-1-5-18)(A;OICI;FA;;;S-1-5-32-544)";
 
 pub(super) fn ensure_protected_install_location(exe: &Path) -> Result<(), PlatformError> {
     let resolved = fs::canonicalize(exe).map_err(|err| {
@@ -24,7 +25,6 @@ pub(super) fn ensure_protected_install_location(exe: &Path) -> Result<(), Platfo
     let roots = [
         env::var_os("ProgramFiles"),
         env::var_os("ProgramFiles(x86)"),
-        env::var_os("SystemRoot"),
     ];
     let allowed = roots.iter().flatten().any(|raw_root| {
         let root_path = Path::new(raw_root);
@@ -101,16 +101,38 @@ fn apply_admin_only_dacl(path: &Path) -> Result<(), PlatformError> {
         )));
     }
 
+    let mut owner = ptr::null_mut();
+    let mut owner_defaulted = 0_i32;
+    #[expect(unsafe_code, reason = "Extract owner SID from parsed descriptor")]
+    // Safety: `sd` came from `ConvertStringSecurityDescriptorToSecurityDescriptorW`.
+    let got_owner = unsafe { GetSecurityDescriptorOwner(sd, &mut owner, &mut owner_defaulted) };
+    if got_owner == 0 || owner.is_null() {
+        let err = last_error();
+        #[expect(unsafe_code, reason = "Free parsed Windows security descriptor")]
+        // Safety: `sd` is owned by this call.
+        unsafe {
+            let _ = LocalFree(sd);
+        }
+        return Err(PlatformError::Os(format!(
+            "GetSecurityDescriptorOwner failed with error {err}"
+        )));
+    }
+
     let mut path_w = to_wide(&path.to_string_lossy());
-    let flags = DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION;
-    #[expect(unsafe_code, reason = "Lock path access to administrators and system")]
-    // Safety: `path_w` is null-terminated and `dacl` borrows `sd`.
+    let flags = OWNER_SECURITY_INFORMATION
+        | DACL_SECURITY_INFORMATION
+        | PROTECTED_DACL_SECURITY_INFORMATION;
+    #[expect(
+        unsafe_code,
+        reason = "Lock path owner and access to administrators and system"
+    )]
+    // Safety: `path_w` is null-terminated and `owner`/`dacl` borrow `sd`.
     let status = unsafe {
         SetNamedSecurityInfoW(
             path_w.as_mut_ptr(),
             SE_FILE_OBJECT,
             flags,
-            ptr::null_mut(),
+            owner,
             ptr::null_mut(),
             dacl,
             ptr::null_mut(),

@@ -16,9 +16,10 @@ use lanpad_session::driver::{
 use lanpad_session::{Identity, PublicKey};
 
 use self::ffi::{
-    KeyDirection, Point, close_desktop, enable_per_monitor_dpi, get_cursor_pos, open_input_desktop,
-    primary_display_rect, read_desktop_name, send_key_scancode, send_mouse_button, send_mouse_move,
-    send_mouse_wheel, set_cursor_pos, set_thread_desktop,
+    KeyDirection, Point, close_desktop, close_stop_event, create_stop_event,
+    enable_per_monitor_dpi, get_cursor_pos, open_input_desktop, primary_display_rect,
+    read_desktop_name, send_key_scancode, send_mouse_button, send_mouse_move, send_mouse_wheel,
+    set_cursor_pos, set_thread_desktop, wait_stop_event,
 };
 use self::touchpad::SyntheticTouchpad;
 use super::PlatformError;
@@ -236,10 +237,10 @@ pub(super) fn run_receiver(
     let mut injector = WindowsInjector::new(return_edge);
     let (shut_tx, shut_rx) = shutdown_channel();
     let cfg = ReceiverConfig::new(bind_addr, return_edge);
+    let stop_event = create_stop_event();
     thread::spawn(move || {
-        while !shutdown.is_triggered() {
-            thread::sleep(Duration::from_millis(100));
-        }
+        while !shutdown.is_triggered() && !wait_stop_event(stop_event, 100) {}
+        close_stop_event(stop_event);
         shut_tx.trigger();
     });
     run_receiver_blocking(me, trusted, cfg, &mut injector, shut_rx).map_err(PlatformError::from)
