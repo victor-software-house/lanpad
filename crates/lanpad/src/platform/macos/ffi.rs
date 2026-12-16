@@ -207,6 +207,17 @@ pub(super) fn run_cf_loop() {
     }
 }
 
+pub(super) fn re_enable_tap(tap: *mut c_void) {
+    if tap.is_null() {
+        return;
+    }
+    #[expect(unsafe_code, reason = "Re-enable disabled CGEventTap")]
+    // Safety: `tap` stays alive on the run loop of the tap thread.
+    unsafe {
+        CGEventTapEnable(tap, true);
+    }
+}
+
 pub(super) fn read_location(ev: *const c_void) -> CgPoint {
     #[expect(unsafe_code, reason = "Call CGEventGetLocation")]
     // Safety: `ev` is a borrowed event ref.
@@ -272,7 +283,6 @@ pub(super) extern "C" fn enter_remote_on_main(_ctx: *mut c_void) {
     }
     let app = shared_ns_application();
     if !app.is_null() {
-        objc_send_void(app, c"activate");
         objc_send_u8(app, c"activateIgnoringOtherApps:", 1);
     }
     avoid_hesitating_cursor();

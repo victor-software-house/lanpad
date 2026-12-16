@@ -456,6 +456,18 @@ fn blocking_loops_drop_disconnected_input_and_stop_cleanly() {
         assert_eq!(guard.keys_down, vec![hid::KEY_C]);
     }
 
+    assert!(cap_tx.try_send(CaptureInput::ReleaseGesture));
+    let release_deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < release_deadline {
+        let released = injector_log.lock().is_ok_and(|g| g.release_all_calls >= 1);
+        if released {
+            break;
+        }
+        thread::sleep(Duration::from_millis(15));
+    }
+    assert!(cap_tx.try_send(CaptureInput::LinkChanged));
+    thread::sleep(Duration::from_millis(20));
+
     s_shut_tx.trigger();
     r_shut_tx.trigger();
     assert!(matches!(send_thread.join(), Ok(Ok(()))));

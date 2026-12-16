@@ -3,7 +3,7 @@ mod multitouch;
 mod objc;
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc as std_mpsc};
 use std::time::{Duration, Instant};
 use std::{ptr, thread};
@@ -20,8 +20,8 @@ use lanpad_session::{Identity, Peer};
 use self::ffi::{
     attach_and_run_tap, avoid_hesitating_cursor, create_event_tap, dispatch_on_main,
     enable_background_cursor, enter_remote_on_main, init_cocoa_window_server, leave_remote_on_main,
-    primary_display_rect, read_double, read_flags, read_int, read_location, run_cf_loop,
-    run_main_app_loop, signal_main_app_stop,
+    primary_display_rect, re_enable_tap, read_double, read_flags, read_int, read_location,
+    run_cf_loop, run_main_app_loop, signal_main_app_stop,
 };
 use self::multitouch::start_multitouch_devices;
 use super::PlatformError;
@@ -38,13 +38,18 @@ const FLAG_CONTROL: u64 = 1 << 18;
 const FLAG_ALTERNATE: u64 = 1 << 19;
 const FLAG_COMMAND: u64 = 1 << 20;
 
+const EVENT_TAP_DISABLED_BY_TIMEOUT: u32 = 0xffff_fffe;
+const EVENT_TAP_DISABLED_BY_USER: u32 = 0xffff_ffff;
+
 pub(super) struct TapState {
     pub(super) remote_focused: AtomicBool,
     pub(super) buttons: Mutex<Buttons>,
     pub(super) active_fingers: AtomicUsize,
     pub(super) start_instant: Instant,
     barrier: Mutex<EdgeBarrier>,
-    cooldown_until: Mutex<Option<Instant>>,
+    cooldown_until_us: AtomicU64,
+    crossing_pending_until_us: AtomicU64,
+    tap_handle: AtomicUsize,
     pub(super) tx: SenderHandle,
 }
 
@@ -56,6 +61,9 @@ struct MacCursorControl {
 
 impl CursorControl for MacCursorControl {
     fn hide_and_dissociate(&mut self) {
+        self.state
+            .crossing_pending_until_us
+            .store(0, Ordering::SeqCst);
         self.state.remote_focused.store(true, Ordering::SeqCst);
         if let Ok(mut b) = self.state.barrier.lock() {
             b.reset();
@@ -64,6 +72,9 @@ impl CursorControl for MacCursorControl {
     }
 
     fn show(&mut self) {
+        self.state
+            .crossing_pending_until_us
+            .store(0, Ordering::SeqCst);
         self.state.remote_focused.store(false, Ordering::SeqCst);
         if let Ok(mut b) = self.state.barrier.lock() {
             b.reset();
@@ -77,6 +88,9 @@ impl CursorControl for MacCursorControl {
     }
 
     fn warp_and_show(&mut self, edge: Edge, edge_pos: EdgePosition) {
+        self.state
+            .crossing_pending_until_us
+            .store(0, Ordering::SeqCst);
         self.state.remote_focused.store(false, Ordering::SeqCst);
         if let Ok(mut b) = self.state.barrier.lock() {
             b.reset();
@@ -126,7 +140,9 @@ pub(super) fn run_sender(
             shared_edge,
             ..EdgeBarrierConfig::default()
         })),
-        cooldown_until: Mutex::new(None),
+        cooldown_until_us: AtomicU64::new(0),
+        crossing_pending_until_us: AtomicU64::new(0),
+        tap_handle: AtomicUsize::new(0),
         tx: cap_tx,
     });
     let _ = GLOBAL_STATE.set(Arc::clone(&state));
@@ -170,9 +186,10 @@ pub(super) fn run_sender(
 }
 
 fn schedule_leave_on_main(state: &Arc<TapState>, x: f64, y: f64) {
-    if let Ok(mut cd) = state.cooldown_until.lock() {
-        *cd = Some(Instant::now() + Duration::from_millis(40));
-    }
+    let now_us = u64::try_from(state.start_instant.elapsed().as_micros()).unwrap_or(u64::MAX);
+    state
+        .cooldown_until_us
+        .store(now_us.saturating_add(40_000), Ordering::Relaxed);
     let ctx = Box::into_raw(Box::new((x, y))).cast::<c_void>();
     dispatch_on_main(leave_remote_on_main, ctx);
 }
@@ -195,6 +212,7 @@ fn run_event_tap_loop(
         | (1 << 25)
         | (1 << 26)
         | (1 << 27);
+    let tap_ref = Arc::clone(&state);
     let state_ptr = Arc::into_raw(state).cast_mut().cast::<c_void>();
     let tap = create_event_tap(mask, event_tap_callback, state_ptr);
     if tap.is_null() {
@@ -209,6 +227,9 @@ fn run_event_tap_loop(
         )));
         return;
     }
+    tap_ref
+        .tap_handle
+        .store(tap.expose_provenance(), Ordering::SeqCst);
     if !attach_and_run_tap(tap) {
         let _ = ready_tx.send(Err(PlatformError::Os(
             "failed to create CFRunLoopSource for event tap".to_owned(),
@@ -231,6 +252,14 @@ extern "C" fn event_tap_callback(
     #[expect(unsafe_code, reason = "Borrow leaked TapState inside event tap")]
     // Safety: `tap_ctx` stays alive for the lifetime of the tap thread.
     let state = unsafe { &*tap_ctx.cast::<TapState>() };
+    if raw_kind == EVENT_TAP_DISABLED_BY_TIMEOUT || raw_kind == EVENT_TAP_DISABLED_BY_USER {
+        let raw_tap = state.tap_handle.load(Ordering::Acquire);
+        if raw_tap != 0 {
+            re_enable_tap(ptr::with_exposed_provenance_mut(raw_tap));
+        }
+        return raw_event;
+    }
+
     let focused = state.remote_focused.load(Ordering::Relaxed);
     let at_us = u64::try_from(state.start_instant.elapsed().as_micros()).unwrap_or(u64::MAX);
 
@@ -245,8 +274,8 @@ extern "C" fn event_tap_callback(
     }
 
     if !focused {
-        if let Ok(cd) = state.cooldown_until.lock()
-            && cd.is_some_and(|until| Instant::now() < until)
+        if at_us < state.cooldown_until_us.load(Ordering::Relaxed)
+            || at_us < state.crossing_pending_until_us.load(Ordering::Relaxed)
         {
             return raw_event;
         }
@@ -256,14 +285,17 @@ extern "C" fn event_tap_callback(
             let dy = read_double(raw_event, FIELD_MOUSE_DELTA_Y);
             let fingers = state.active_fingers.load(Ordering::Relaxed);
             let active_fingers = (fingers > 0).then_some(fingers);
-            if let Ok(mut barrier) = state.barrier.lock()
+            if let Ok(mut barrier) = state.barrier.try_lock()
                 && let BarrierTrigger::Cross { edge: _, edge_pos } =
                     barrier.update(primary_display_rect(), loc.x, loc.y, dx, dy, active_fingers)
             {
-                state.remote_focused.store(true, Ordering::SeqCst);
                 barrier.reset();
-                let _ = state.tx.try_send(CaptureInput::EdgeCrossed { edge_pos });
-                return ptr::null_mut();
+                if state.tx.try_send(CaptureInput::EdgeCrossed { edge_pos }) {
+                    state
+                        .crossing_pending_until_us
+                        .store(at_us.saturating_add(150_000), Ordering::Release);
+                    return ptr::null_mut();
+                }
             }
         }
         return raw_event;

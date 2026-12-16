@@ -128,3 +128,44 @@ pub fn run_service(action: ServiceAction, service_args: &[String]) -> Result<(),
         ))
     }
 }
+
+/// Quotes one argument using Windows `CommandLineToArgvW` rules.
+#[must_use]
+pub fn quote_windows_arg(arg: &str) -> String {
+    if !arg.is_empty()
+        && !arg
+            .chars()
+            .any(|c| matches!(c, ' ' | '\t' | '\n' | '\r' | '"'))
+    {
+        return arg.to_owned();
+    }
+    let mut out = String::with_capacity(arg.len().saturating_add(4));
+    out.push('"');
+    let mut backslashes = 0_usize;
+    for ch in arg.chars() {
+        match ch {
+            '\\' => {
+                backslashes = backslashes.saturating_add(1);
+            }
+            '"' => {
+                for _ in 0..backslashes.saturating_mul(2).saturating_add(1) {
+                    out.push('\\');
+                }
+                out.push('"');
+                backslashes = 0;
+            }
+            other => {
+                for _ in 0..backslashes {
+                    out.push('\\');
+                }
+                backslashes = 0;
+                out.push(other);
+            }
+        }
+    }
+    for _ in 0..backslashes.saturating_mul(2) {
+        out.push('\\');
+    }
+    out.push('"');
+    out
+}

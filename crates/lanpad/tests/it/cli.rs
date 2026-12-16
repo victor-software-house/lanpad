@@ -8,7 +8,8 @@ use lanpad::cli::{
     default_data_dir, default_plist_path, help_text, parse_args,
 };
 use lanpad::keymap::KeymapMode;
-use lanpad::session::PublicKey;
+use lanpad::platform::quote_windows_arg;
+use lanpad::session::{PeerEntry, PeerStore, PublicKey};
 use lanpad::topology::Edge;
 
 use crate::common::TestDir;
@@ -246,4 +247,105 @@ fn binary_handles_help_version_identity_launchd_and_errors() {
 
     let bad = ProcessCommand::new(bin).arg("bogus").output().ok();
     assert!(bad.is_some_and(|o| !o.status.success()));
+
+    let missing_rm = ProcessCommand::new(bin)
+        .args(["launchd", "uninstall", "--plist"])
+        .arg(dir.path().join("absent.plist"))
+        .output()
+        .ok();
+    assert!(missing_rm.is_some_and(|o| o.status.success()));
+
+    let missing_send = ProcessCommand::new(bin)
+        .args(["send", "missing-host", "--identity-dir"])
+        .arg(&id_dir)
+        .arg("--peers-file")
+        .arg(dir.path().join("peers.txt"))
+        .output()
+        .ok();
+    assert!(missing_send.is_some_and(|o| !o.status.success()));
+}
+
+#[test]
+fn binary_exercises_send_recv_service_and_windows_quoting() {
+    let bin = env!("CARGO_BIN_EXE_lanpad");
+    let dir = TestDir::new("cli-extra");
+    let id_dir = dir.path().join("id");
+    let peers_file = dir.path().join("peers.txt");
+    let allow_file = dir.path().join("allowed.txt");
+    let key = "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    let Ok(parsed_key) = PublicKey::from_str(key) else {
+        assert_eq!("valid key", "");
+        return;
+    };
+
+    let entry = PeerEntry {
+        name: "win-box".to_owned(),
+        addr: SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 24809)),
+        key: parsed_key,
+        edge: Edge::Top,
+    };
+    assert_eq!(
+        PeerStore::upsert(&peers_file, entry)
+            .err()
+            .map(|e| e.to_string()),
+        None
+    );
+
+    let send_stored = ProcessCommand::new(bin)
+        .args(["send", "win-box", "--identity-dir"])
+        .arg(&id_dir)
+        .arg("--peers-file")
+        .arg(&peers_file)
+        .output()
+        .ok();
+    assert!(send_stored.is_some_and(|o| !o.status.success()));
+
+    let send_ip = ProcessCommand::new(bin)
+        .args(["send", "127.0.0.1", "--key", key, "--identity-dir"])
+        .arg(&id_dir)
+        .arg("--peers-file")
+        .arg(&peers_file)
+        .output()
+        .ok();
+    assert!(send_ip.is_some_and(|o| !o.status.success()));
+
+    let send_host = ProcessCommand::new(bin)
+        .args(["send", "localhost", "--key", key, "--identity-dir"])
+        .arg(&id_dir)
+        .arg("--peers-file")
+        .arg(&peers_file)
+        .output()
+        .ok();
+    assert!(send_host.is_some_and(|o| !o.status.success()));
+
+    let recv_out = ProcessCommand::new(bin)
+        .args(["recv", "--identity-dir"])
+        .arg(&id_dir)
+        .arg("--allow-file")
+        .arg(&allow_file)
+        .output()
+        .ok();
+    assert!(recv_out.is_some_and(|o| !o.status.success()));
+
+    let svc_out = ProcessCommand::new(bin)
+        .args(["service", "install"])
+        .output()
+        .ok();
+    assert!(svc_out.is_some_and(|o| !o.status.success()));
+
+    assert_eq!(quote_windows_arg("plain"), "plain");
+    assert_eq!(quote_windows_arg(""), r#""""#);
+    assert_eq!(quote_windows_arg(r"C:\My Dir\"), r#""C:\My Dir\\""#);
+    assert_eq!(quote_windows_arg(r#"a\b"c"#), r#""a\b\"c""#);
+    assert_eq!(quote_windows_arg(r#"a\\"b"#), r#""a\\\\\"b""#);
+
+    if let Err(err) = Edge::from_str("x") {
+        assert_ne!(CliError::from(err).to_string(), "");
+    }
+    if let Err(err) = KeymapMode::from_str("x") {
+        assert_ne!(CliError::from(err).to_string(), "");
+    }
+    if let Err(err) = SocketAddr::from_str("bad") {
+        assert_ne!(CliError::from(err).to_string(), "");
+    }
 }
