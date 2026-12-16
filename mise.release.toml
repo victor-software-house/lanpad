@@ -1,6 +1,6 @@
 # Tools for the release profile in CI.
 
 [tools]
-"packslip:victor-software-house/verctl" = { version = "0.10.0-rc.11", lazy = true, lazy_bins = [
+"packslip:victor-software-house/verctl" = { version = "0.10.0-rc.12", lazy = true, lazy_bins = [
   "ver",
 ] }

@@ -29,7 +29,7 @@ jobs:
       pull-requests: write
       id-token: write
       attestations: write
-    uses: victor-software-house/verctl/.github/workflows/release.yml@ff2002c90a019663a7f5859e70b29fc27b72ecd4 # v0.10.0-rc.11
+    uses: victor-software-house/verctl/.github/workflows/release.yml@68dbb6b9cf27414698abe19dad4211f3178f1407 # v0.10.0-rc.12
     with:
       publish: ${{ github.event_name == 'push' }}
       version-pr: ${{ github.event_name == 'push' }}
