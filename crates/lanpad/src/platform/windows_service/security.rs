@@ -147,7 +147,6 @@ pub(super) fn ensure_service_file_in_dir(
     match fs::symlink_metadata(file) {
         Ok(_) => {
             verify_owner_and_no_symlink(file, &[SYSTEM_SID_STR, ADMINS_SID_STR])?;
-            apply_admin_only_dacl(file)?;
             let canon_file = fs::canonicalize(file).map_err(|err| {
                 PlatformError::Os(format!(
                     "cannot resolve service file '{}': {err}",
@@ -161,6 +160,8 @@ pub(super) fn ensure_service_file_in_dir(
                     canon_dir.display()
                 )));
             }
+            verify_owner_and_no_symlink(&canon_file, &[SYSTEM_SID_STR, ADMINS_SID_STR])?;
+            apply_admin_only_dacl(&canon_file)?;
         }
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
             let Some(parent) = file.parent() else {
