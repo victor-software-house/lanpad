@@ -21,7 +21,9 @@ use self::ffi::{
     StartServiceCtrlDispatcherW, StartServiceW, WAIT_OBJECT_0, active_console_session, close_child,
     close_svc_handle, graceful_stop_and_close, last_error, spawn_in_session, to_wide, wait_object,
 };
-use self::security::{ensure_admin_only_data_dir, ensure_protected_install_location};
+use self::security::{
+    ensure_admin_only_data_dir, ensure_protected_install_location, ensure_service_file_in_dir,
+};
 use super::{PlatformError, quote_windows_arg};
 use crate::cli::{Command, RecvArgs, ServiceAction, default_data_dir, parse_args};
 
@@ -50,7 +52,10 @@ fn install_service(forward_args: &[String]) -> Result<(), PlatformError> {
 
     let parsed = parse_install_recv_args(forward_args)?;
     let data_dir = parsed.identity_dir.unwrap_or_else(default_data_dir);
-    ensure_admin_only_data_dir(&data_dir)?;
+    let canon_dir = ensure_admin_only_data_dir(&data_dir)?;
+    if let Some(allow_file) = parsed.allow_file.as_deref() {
+        ensure_service_file_in_dir(&canon_dir, allow_file)?;
+    }
 
     let cmd_line = build_command_line(&exe, "service run", forward_args);
     uninstall_service()?;
@@ -240,15 +245,16 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut *mut u16) {
     }
 
     let data_dir = svc_args.recv.identity_dir.unwrap_or_else(default_data_dir);
-    if ensure_admin_only_data_dir(&data_dir).is_err() {
+    let Ok(canon_dir) = ensure_admin_only_data_dir(&data_dir) else {
         report_status(status_handle, SERVICE_STOPPED, 0, 1);
         return;
-    }
+    };
     let allow_file = svc_args
         .recv
         .allow_file
-        .unwrap_or_else(|| data_dir.join("allowed-peers.txt"));
-    if Identity::load_or_create(&data_dir).is_err()
+        .unwrap_or_else(|| canon_dir.join("allowed-peers.txt"));
+    if ensure_service_file_in_dir(&canon_dir, &allow_file).is_err()
+        || Identity::load_or_create(&canon_dir).is_err()
         || !AllowedPeers::load(&allow_file).is_ok_and(|keys| !keys.is_empty())
     {
         report_status(status_handle, SERVICE_STOPPED, 0, 1);

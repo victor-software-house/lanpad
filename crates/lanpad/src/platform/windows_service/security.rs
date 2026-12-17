@@ -1,7 +1,7 @@
 use std::ffi::c_void;
 use std::mem::size_of;
-use std::path::Path;
-use std::{env, fs, ptr};
+use std::path::{Component, Path, PathBuf};
+use std::{env, fs, io, ptr};
 
 use super::PlatformError;
 use super::ffi::{
@@ -9,6 +9,7 @@ use super::ffi::{
     EqualSid, GetNamedSecurityInfoW, GetSecurityDescriptorDacl, GetSecurityDescriptorOwner,
     LocalFree, SecurityAttributes, SetNamedSecurityInfoW, last_error, to_wide,
 };
+use crate::cli::default_data_dir;
 
 const ERROR_ALREADY_EXISTS: u32 = 183;
 const SDDL_REVISION_1: u32 = 1;
@@ -19,6 +20,8 @@ const PROTECTED_DACL_SECURITY_INFORMATION: u32 = 0x8000_0000;
 const ADMIN_ONLY_SDDL: &str = "O:S-1-5-32-544D:P(A;OICI;FA;;;S-1-5-18)(A;OICI;FA;;;S-1-5-32-544)";
 const SYSTEM_SID_STR: &str = "S-1-5-18";
 const ADMINS_SID_STR: &str = "S-1-5-32-544";
+const TRUSTED_INSTALLER_SID_STR: &str =
+    "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
 
 pub(super) fn ensure_protected_install_location(exe: &Path) -> Result<(), PlatformError> {
     let resolved = fs::canonicalize(exe).map_err(|err| {
@@ -51,31 +54,192 @@ pub(super) fn ensure_protected_install_location(exe: &Path) -> Result<(), Platfo
     Ok(())
 }
 
-pub(super) fn ensure_admin_only_data_dir(dir: &Path) -> Result<(), PlatformError> {
-    if let Some(parent) = dir.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent).map_err(|err| {
-            PlatformError::Os(format!(
-                "failed to create parent directory '{}': {err}",
-                parent.display()
-            ))
-        })?;
+pub(super) fn ensure_admin_only_data_dir(dir: &Path) -> Result<PathBuf, PlatformError> {
+    if !dir.is_absolute() || has_parent_traversal(dir) {
+        return Err(PlatformError::Os(format!(
+            "refusing relative or parent-traversing service directory '{}'",
+            dir.display()
+        )));
     }
 
-    let created = create_protected_directory(dir)?;
-    if !created {
-        verify_trusted_owner_and_no_symlink(dir)?;
+    let root = default_data_dir();
+    let Some(prog_root) = root.parent() else {
+        return Err(PlatformError::Os(format!(
+            "cannot resolve ProgramData parent for '{}'",
+            root.display()
+        )));
+    };
+    verify_owner_and_no_symlink(
+        prog_root,
+        &[SYSTEM_SID_STR, ADMINS_SID_STR, TRUSTED_INSTALLER_SID_STR],
+    )?;
+
+    let created_root = create_protected_directory(&root)?;
+    if !created_root {
+        verify_owner_and_no_symlink(&root, &[SYSTEM_SID_STR, ADMINS_SID_STR])?;
     }
-    apply_admin_only_dacl(dir)?;
+    apply_admin_only_dacl(&root)?;
+
+    let canon_root = fs::canonicalize(&root).map_err(|err| {
+        PlatformError::Os(format!(
+            "cannot resolve protected service root '{}': {err}",
+            root.display()
+        ))
+    })?;
+
+    let rel_segments = extract_subpath_segments(dir, &root, &canon_root)?;
+    let mut cur = canon_root.clone();
+    for seg in rel_segments {
+        cur.push(seg);
+        let created = create_protected_directory(&cur)?;
+        if !created {
+            verify_owner_and_no_symlink(&cur, &[SYSTEM_SID_STR, ADMINS_SID_STR])?;
+        }
+        apply_admin_only_dacl(&cur)?;
+    }
+
+    let canon_dir = fs::canonicalize(&cur).map_err(|err| {
+        PlatformError::Os(format!(
+            "cannot resolve service directory '{}': {err}",
+            cur.display()
+        ))
+    })?;
+    if !path_is_within_or_equal(&canon_dir, &canon_root) {
+        return Err(PlatformError::Os(format!(
+            "refusing service directory '{}' outside '{}'",
+            canon_dir.display(),
+            canon_root.display()
+        )));
+    }
+
     for name in ["allowed-peers.txt", "identity.key.der", "identity.crt.der"] {
-        let child = dir.join(name);
+        let child = canon_dir.join(name);
         if fs::symlink_metadata(&child).is_ok() {
-            verify_trusted_owner_and_no_symlink(&child)?;
+            verify_owner_and_no_symlink(&child, &[SYSTEM_SID_STR, ADMINS_SID_STR])?;
             apply_admin_only_dacl(&child)?;
         }
     }
+    Ok(canon_dir)
+}
+
+pub(super) fn ensure_service_file_in_dir(
+    canon_dir: &Path,
+    file: &Path,
+) -> Result<(), PlatformError> {
+    if !file.is_absolute() || has_parent_traversal(file) {
+        return Err(PlatformError::Os(format!(
+            "refusing relative or parent-traversing service file '{}'",
+            file.display()
+        )));
+    }
+
+    let norm_root = normalize_win_path(canon_dir);
+    let norm_file = normalize_win_path(file);
+    let prefix = format!("{norm_root}\\");
+    if !norm_file.starts_with(&prefix) {
+        return Err(PlatformError::Os(format!(
+            "refusing service file '{}' outside protected directory '{}'",
+            file.display(),
+            canon_dir.display()
+        )));
+    }
+
+    match fs::symlink_metadata(file) {
+        Ok(_) => {
+            verify_owner_and_no_symlink(file, &[SYSTEM_SID_STR, ADMINS_SID_STR])?;
+            apply_admin_only_dacl(file)?;
+            let canon_file = fs::canonicalize(file).map_err(|err| {
+                PlatformError::Os(format!(
+                    "cannot resolve service file '{}': {err}",
+                    file.display()
+                ))
+            })?;
+            if canon_file == canon_dir || !path_is_within_or_equal(&canon_file, canon_dir) {
+                return Err(PlatformError::Os(format!(
+                    "refusing service file '{}' outside protected directory '{}'",
+                    canon_file.display(),
+                    canon_dir.display()
+                )));
+            }
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            let Some(parent) = file.parent() else {
+                return Err(PlatformError::Os(format!(
+                    "service file '{}' lacks a parent directory",
+                    file.display()
+                )));
+            };
+            verify_owner_and_no_symlink(parent, &[SYSTEM_SID_STR, ADMINS_SID_STR])?;
+            let canon_parent = fs::canonicalize(parent).map_err(|parent_err| {
+                PlatformError::Os(format!(
+                    "cannot resolve parent of service file '{}': {parent_err}",
+                    file.display()
+                ))
+            })?;
+            if !path_is_within_or_equal(&canon_parent, canon_dir) {
+                return Err(PlatformError::Os(format!(
+                    "refusing service file '{}' outside protected directory '{}'",
+                    file.display(),
+                    canon_dir.display()
+                )));
+            }
+        }
+        Err(err) => {
+            return Err(PlatformError::Os(format!(
+                "cannot inspect service file '{}': {err}",
+                file.display()
+            )));
+        }
+    }
     Ok(())
+}
+
+fn has_parent_traversal(path: &Path) -> bool {
+    path.components()
+        .any(|comp| matches!(comp, Component::ParentDir))
+}
+
+fn extract_subpath_segments(
+    dir: &Path,
+    raw_root: &Path,
+    canon_root: &Path,
+) -> Result<Vec<String>, PlatformError> {
+    let norm_dir = normalize_win_path(dir);
+    for candidate_root in [canon_root, raw_root] {
+        let norm_root = normalize_win_path(candidate_root);
+        if norm_dir == norm_root {
+            return Ok(Vec::new());
+        }
+        let prefix = format!("{norm_root}\\");
+        if let Some(rest) = norm_dir.strip_prefix(&prefix) {
+            let mut segments = Vec::new();
+            for part in rest.split('\\') {
+                if part.is_empty() || part == "." || part == ".." {
+                    return Err(PlatformError::Os(format!(
+                        "invalid segment in service directory '{}'",
+                        dir.display()
+                    )));
+                }
+                segments.push(part.to_owned());
+            }
+            return Ok(segments);
+        }
+    }
+    Err(PlatformError::Os(format!(
+        "refusing service directory '{}' outside '{}'",
+        dir.display(),
+        canon_root.display()
+    )))
+}
+
+fn path_is_within_or_equal(path: &Path, root: &Path) -> bool {
+    let norm_path = normalize_win_path(path);
+    let norm_root = normalize_win_path(root);
+    if norm_path == norm_root {
+        return true;
+    }
+    let prefix = format!("{norm_root}\\");
+    norm_path.starts_with(&prefix)
 }
 
 fn create_protected_directory(dir: &Path) -> Result<bool, PlatformError> {
@@ -110,7 +274,7 @@ fn create_protected_directory(dir: &Path) -> Result<bool, PlatformError> {
     )))
 }
 
-fn verify_trusted_owner_and_no_symlink(path: &Path) -> Result<(), PlatformError> {
+fn verify_owner_and_no_symlink(path: &Path, allowed_sids: &[&str]) -> Result<(), PlatformError> {
     let meta = fs::symlink_metadata(path).map_err(|err| {
         PlatformError::Os(format!(
             "cannot inspect service path '{}': {err}",
@@ -155,7 +319,9 @@ fn verify_trusted_owner_and_no_symlink(path: &Path) -> Result<(), PlatformError>
         )));
     }
 
-    let trusted = is_sid_equal(owner, SYSTEM_SID_STR) || is_sid_equal(owner, ADMINS_SID_STR);
+    let trusted = allowed_sids
+        .iter()
+        .any(|sid_str| is_sid_equal(owner, sid_str));
     #[expect(unsafe_code, reason = "Free queried Windows security descriptor")]
     // Safety: `sd` is unused after owner comparison.
     unsafe {
@@ -289,9 +455,7 @@ fn apply_admin_only_dacl(path: &Path) -> Result<(), PlatformError> {
 }
 
 fn normalize_win_path(path: &Path) -> String {
-    let raw = path.to_string_lossy();
+    let raw = path.to_string_lossy().replace('/', "\\");
     let no_verbatim = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
-    no_verbatim
-        .trim_end_matches(['\\', '/'])
-        .to_ascii_lowercase()
+    no_verbatim.trim_end_matches('\\').to_ascii_lowercase()
 }
