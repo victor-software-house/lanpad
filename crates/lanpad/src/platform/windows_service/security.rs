@@ -1,13 +1,15 @@
-use std::ffi::c_void;
+use std::ffi::{OsString, c_void};
 use std::mem::size_of;
+use std::os::windows::ffi::OsStringExt;
 use std::path::{Component, Path, PathBuf};
 use std::{env, fs, io, ptr};
 
 use super::PlatformError;
 use super::ffi::{
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW, CreateDirectoryW,
-    EqualSid, GetNamedSecurityInfoW, GetSecurityDescriptorDacl, GetSecurityDescriptorOwner,
-    LocalFree, SecurityAttributes, SetNamedSecurityInfoW, last_error, to_wide,
+    CloseHandle, ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW,
+    CreateDirectoryW, CreateFileW, EqualSid, GetFileInformationByHandle, GetFinalPathNameByHandleW,
+    GetSecurityDescriptorDacl, GetSecurityDescriptorOwner, GetSecurityInfo, LocalFree,
+    SecurityAttributes, SetSecurityInfo, last_error, to_wide,
 };
 use crate::cli::default_data_dir;
 
@@ -17,11 +19,262 @@ const SE_FILE_OBJECT: u32 = 1;
 const OWNER_SECURITY_INFORMATION: u32 = 0x0000_0001;
 const DACL_SECURITY_INFORMATION: u32 = 0x0000_0004;
 const PROTECTED_DACL_SECURITY_INFORMATION: u32 = 0x8000_0000;
+const READ_CONTROL: u32 = 0x0002_0000;
+const WRITE_DAC: u32 = 0x0004_0000;
+const WRITE_OWNER: u32 = 0x0008_0000;
+const FILE_SHARE_ALL: u32 = 0x0000_0007;
+const OPEN_EXISTING: u32 = 3;
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
 const ADMIN_ONLY_SDDL: &str = "O:S-1-5-32-544D:P(A;OICI;FA;;;S-1-5-18)(A;OICI;FA;;;S-1-5-32-544)";
 const SYSTEM_SID_STR: &str = "S-1-5-18";
 const ADMINS_SID_STR: &str = "S-1-5-32-544";
 const TRUSTED_INSTALLER_SID_STR: &str =
     "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
+
+#[repr(C)]
+struct FileHandleRecord {
+    file_attributes: u32,
+    creation_time: [u32; 2],
+    last_access_time: [u32; 2],
+    last_write_time: [u32; 2],
+    volume_serial: u32,
+    file_size_high: u32,
+    file_size_low: u32,
+    number_of_links: u32,
+    file_index_high: u32,
+    file_index_low: u32,
+}
+
+struct OwnedHandle(*mut c_void);
+
+impl OwnedHandle {
+    fn open_no_reparse(path: &Path, access: u32) -> Result<Self, PlatformError> {
+        let path_w = to_wide(&path.to_string_lossy());
+        let flags = FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS;
+        #[expect(
+            unsafe_code,
+            reason = "Open service path handle without following reparse points"
+        )]
+        // Safety: `path_w` is null-terminated and optional pointers are null.
+        let handle = unsafe {
+            CreateFileW(
+                path_w.as_ptr(),
+                access,
+                FILE_SHARE_ALL,
+                ptr::null_mut(),
+                OPEN_EXISTING,
+                flags,
+                ptr::null_mut(),
+            )
+        };
+        if handle.is_null() || handle == ptr::without_provenance_mut(usize::MAX) {
+            return Err(PlatformError::Os(format!(
+                "CreateFileW failed on '{}' with Win32 error {}",
+                path.display(),
+                last_error()
+            )));
+        }
+        Ok(Self(handle))
+    }
+
+    fn verify_not_reparse(&self, path: &Path) -> Result<(), PlatformError> {
+        let mut record = FileHandleRecord {
+            file_attributes: 0,
+            creation_time: [0; 2],
+            last_access_time: [0; 2],
+            last_write_time: [0; 2],
+            volume_serial: 0,
+            file_size_high: 0,
+            file_size_low: 0,
+            number_of_links: 0,
+            file_index_high: 0,
+            file_index_low: 0,
+        };
+        #[expect(
+            unsafe_code,
+            reason = "Inspect file attributes on open handle to reject reparse points"
+        )]
+        // Safety: `self.0` is an open handle and `record` matches `BY_HANDLE_FILE_INFORMATION`.
+        let ok = unsafe { GetFileInformationByHandle(self.0, (&raw mut record).cast::<c_void>()) };
+        if ok == 0 {
+            return Err(PlatformError::Os(format!(
+                "GetFileInformationByHandle failed on '{}' with Win32 error {}",
+                path.display(),
+                last_error()
+            )));
+        }
+        if (record.file_attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return Err(PlatformError::Os(format!(
+                "refusing reparse point at service path '{}'",
+                path.display()
+            )));
+        }
+        Ok(())
+    }
+
+    fn final_path(&self, label: &Path) -> Result<PathBuf, PlatformError> {
+        #[expect(unsafe_code, reason = "Query required buffer length for handle path")]
+        // Safety: Null output buffer with length 0 queries required wide length.
+        let needed = unsafe { GetFinalPathNameByHandleW(self.0, ptr::null_mut(), 0, 0) };
+        if needed == 0 {
+            return Err(PlatformError::Os(format!(
+                "GetFinalPathNameByHandleW failed on '{}' with Win32 error {}",
+                label.display(),
+                last_error()
+            )));
+        }
+        let cap = usize::try_from(needed).unwrap_or(512);
+        let mut buf = vec![0_u16; cap];
+        #[expect(unsafe_code, reason = "Read canonical path directly from open handle")]
+        // Safety: `buf` has length `needed`.
+        let written = unsafe { GetFinalPathNameByHandleW(self.0, buf.as_mut_ptr(), needed, 0) };
+        let written_len = usize::try_from(written).unwrap_or(0);
+        if written_len == 0 || written_len >= buf.len() {
+            return Err(PlatformError::Os(format!(
+                "GetFinalPathNameByHandleW failed on '{}' with Win32 error {}",
+                label.display(),
+                last_error()
+            )));
+        }
+        Ok(PathBuf::from(OsString::from_wide(&buf[..written_len])))
+    }
+
+    fn verify_owner(&self, label: &Path, allowed_sids: &[&str]) -> Result<(), PlatformError> {
+        let mut owner = ptr::null_mut();
+        let mut sd = ptr::null_mut();
+        #[expect(unsafe_code, reason = "Query current Windows object owner via handle")]
+        // Safety: `self.0` is an open handle and outputs point to stack locals.
+        let status = unsafe {
+            GetSecurityInfo(
+                self.0,
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION,
+                &mut owner,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                &mut sd,
+            )
+        };
+        if status != 0 || owner.is_null() || sd.is_null() {
+            if !sd.is_null() {
+                #[expect(unsafe_code, reason = "Free queried Windows security descriptor")]
+                // Safety: `sd` came from `GetSecurityInfo`.
+                unsafe {
+                    let _ = LocalFree(sd);
+                }
+            }
+            return Err(PlatformError::Os(format!(
+                "GetSecurityInfo failed on '{}' with Win32 error {status}",
+                label.display()
+            )));
+        }
+
+        let trusted = allowed_sids
+            .iter()
+            .any(|sid_str| is_sid_equal(owner, sid_str));
+        #[expect(unsafe_code, reason = "Free queried Windows security descriptor")]
+        // Safety: `sd` is unused after owner comparison.
+        unsafe {
+            let _ = LocalFree(sd);
+        }
+        if !trusted {
+            return Err(PlatformError::Os(format!(
+                "refusing service path '{}' owned by an untrusted account",
+                label.display()
+            )));
+        }
+        Ok(())
+    }
+
+    fn apply_admin_only_dacl(&self, label: &Path) -> Result<(), PlatformError> {
+        let sd = parse_admin_sd()?;
+
+        let mut dacl_present = 0_i32;
+        let mut dacl = ptr::null_mut();
+        let mut dacl_defaulted = 0_i32;
+        #[expect(unsafe_code, reason = "Extract access list from parsed descriptor")]
+        // Safety: `sd` came from `ConvertStringSecurityDescriptorToSecurityDescriptorW`.
+        let got_dacl = unsafe {
+            GetSecurityDescriptorDacl(sd, &mut dacl_present, &mut dacl, &mut dacl_defaulted)
+        };
+        if got_dacl == 0 || dacl_present == 0 || dacl.is_null() {
+            let err = last_error();
+            #[expect(unsafe_code, reason = "Free parsed Windows security descriptor")]
+            // Safety: `sd` is owned by this call.
+            unsafe {
+                let _ = LocalFree(sd);
+            }
+            return Err(PlatformError::Os(format!(
+                "GetSecurityDescriptorDacl failed with error {err}"
+            )));
+        }
+
+        let mut owner = ptr::null_mut();
+        let mut owner_defaulted = 0_i32;
+        #[expect(
+            unsafe_code,
+            reason = "Extract owner identifier from parsed descriptor"
+        )]
+        // Safety: `sd` came from `ConvertStringSecurityDescriptorToSecurityDescriptorW`.
+        let got_owner = unsafe { GetSecurityDescriptorOwner(sd, &mut owner, &mut owner_defaulted) };
+        if got_owner == 0 || owner.is_null() {
+            let err = last_error();
+            #[expect(unsafe_code, reason = "Free parsed Windows security descriptor")]
+            // Safety: `sd` is owned by this call.
+            unsafe {
+                let _ = LocalFree(sd);
+            }
+            return Err(PlatformError::Os(format!(
+                "GetSecurityDescriptorOwner failed with error {err}"
+            )));
+        }
+
+        let flags = OWNER_SECURITY_INFORMATION
+            | DACL_SECURITY_INFORMATION
+            | PROTECTED_DACL_SECURITY_INFORMATION;
+        #[expect(
+            unsafe_code,
+            reason = "Lock handle owner and access to administrators and system"
+        )]
+        // Safety: `self.0` is an open handle and `owner`/`dacl` borrow `sd`.
+        let status = unsafe {
+            SetSecurityInfo(
+                self.0,
+                SE_FILE_OBJECT,
+                flags,
+                owner,
+                ptr::null_mut(),
+                dacl,
+                ptr::null_mut(),
+            )
+        };
+        #[expect(unsafe_code, reason = "Free parsed Windows security descriptor")]
+        // Safety: `sd` is unused after `SetSecurityInfo`.
+        unsafe {
+            let _ = LocalFree(sd);
+        }
+        if status != 0 {
+            return Err(PlatformError::Os(format!(
+                "SetSecurityInfo failed on '{}' with Win32 error {status}",
+                label.display()
+            )));
+        }
+        Ok(())
+    }
+}
+
+impl Drop for OwnedHandle {
+    fn drop(&mut self) {
+        #[expect(unsafe_code, reason = "Close owned Win32 file handle")]
+        // Safety: `self.0` is a valid open handle.
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
 
 pub(super) fn ensure_protected_install_location(exe: &Path) -> Result<(), PlatformError> {
     let resolved = fs::canonicalize(exe).map_err(|err| {
@@ -69,57 +322,29 @@ pub(super) fn ensure_admin_only_data_dir(dir: &Path) -> Result<PathBuf, Platform
             root.display()
         )));
     };
-    verify_owner_and_no_symlink(
+    let prog_handle = OwnedHandle::open_no_reparse(prog_root, READ_CONTROL)?;
+    prog_handle.verify_not_reparse(prog_root)?;
+    prog_handle.verify_owner(
         prog_root,
         &[SYSTEM_SID_STR, ADMINS_SID_STR, TRUSTED_INSTALLER_SID_STR],
     )?;
 
-    let created_root = create_protected_directory(&root)?;
-    if !created_root {
-        verify_owner_and_no_symlink(&root, &[SYSTEM_SID_STR, ADMINS_SID_STR])?;
-    }
-    apply_admin_only_dacl(&root)?;
-
-    let canon_root = fs::canonicalize(&root).map_err(|err| {
-        PlatformError::Os(format!(
-            "cannot resolve protected service root '{}': {err}",
-            root.display()
-        ))
-    })?;
+    let canon_root = ensure_and_lock_dir(&root, None)?;
 
     let rel_segments = extract_subpath_segments(dir, &root, &canon_root)?;
     let mut cur = canon_root.clone();
     for seg in rel_segments {
         cur.push(seg);
-        let created = create_protected_directory(&cur)?;
-        if !created {
-            verify_owner_and_no_symlink(&cur, &[SYSTEM_SID_STR, ADMINS_SID_STR])?;
-        }
-        apply_admin_only_dacl(&cur)?;
-    }
-
-    let canon_dir = fs::canonicalize(&cur).map_err(|err| {
-        PlatformError::Os(format!(
-            "cannot resolve service directory '{}': {err}",
-            cur.display()
-        ))
-    })?;
-    if !path_is_within_or_equal(&canon_dir, &canon_root) {
-        return Err(PlatformError::Os(format!(
-            "refusing service directory '{}' outside '{}'",
-            canon_dir.display(),
-            canon_root.display()
-        )));
+        cur = ensure_and_lock_dir(&cur, Some(&canon_root))?;
     }
 
     for name in ["allowed-peers.txt", "identity.key.der", "identity.crt.der"] {
-        let child = canon_dir.join(name);
+        let child = cur.join(name);
         if fs::symlink_metadata(&child).is_ok() {
-            verify_owner_and_no_symlink(&child, &[SYSTEM_SID_STR, ADMINS_SID_STR])?;
-            apply_admin_only_dacl(&child)?;
+            lock_existing_path_within(&child, &cur)?;
         }
     }
-    Ok(canon_dir)
+    Ok(cur)
 }
 
 pub(super) fn ensure_service_file_in_dir(
@@ -146,22 +371,7 @@ pub(super) fn ensure_service_file_in_dir(
 
     match fs::symlink_metadata(file) {
         Ok(_) => {
-            verify_owner_and_no_symlink(file, &[SYSTEM_SID_STR, ADMINS_SID_STR])?;
-            let canon_file = fs::canonicalize(file).map_err(|err| {
-                PlatformError::Os(format!(
-                    "cannot resolve service file '{}': {err}",
-                    file.display()
-                ))
-            })?;
-            if canon_file == canon_dir || !path_is_within_or_equal(&canon_file, canon_dir) {
-                return Err(PlatformError::Os(format!(
-                    "refusing service file '{}' outside protected directory '{}'",
-                    canon_file.display(),
-                    canon_dir.display()
-                )));
-            }
-            verify_owner_and_no_symlink(&canon_file, &[SYSTEM_SID_STR, ADMINS_SID_STR])?;
-            apply_admin_only_dacl(&canon_file)?;
+            lock_existing_path_within(file, canon_dir)?;
         }
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
             let Some(parent) = file.parent() else {
@@ -170,20 +380,17 @@ pub(super) fn ensure_service_file_in_dir(
                     file.display()
                 )));
             };
-            verify_owner_and_no_symlink(parent, &[SYSTEM_SID_STR, ADMINS_SID_STR])?;
-            let canon_parent = fs::canonicalize(parent).map_err(|parent_err| {
-                PlatformError::Os(format!(
-                    "cannot resolve parent of service file '{}': {parent_err}",
-                    file.display()
-                ))
-            })?;
-            if !path_is_within_or_equal(&canon_parent, canon_dir) {
+            let handle = OwnedHandle::open_no_reparse(parent, READ_CONTROL)?;
+            handle.verify_not_reparse(parent)?;
+            let final_parent = handle.final_path(parent)?;
+            if !path_is_within_or_equal(&final_parent, canon_dir) {
                 return Err(PlatformError::Os(format!(
                     "refusing service file '{}' outside protected directory '{}'",
                     file.display(),
                     canon_dir.display()
                 )));
             }
+            handle.verify_owner(&final_parent, &[SYSTEM_SID_STR, ADMINS_SID_STR])?;
         }
         Err(err) => {
             return Err(PlatformError::Os(format!(
@@ -192,6 +399,45 @@ pub(super) fn ensure_service_file_in_dir(
             )));
         }
     }
+    Ok(())
+}
+
+fn ensure_and_lock_dir(dir: &Path, must_be_under: Option<&Path>) -> Result<PathBuf, PlatformError> {
+    let created = create_protected_directory(dir)?;
+    let handle = OwnedHandle::open_no_reparse(dir, READ_CONTROL | WRITE_DAC | WRITE_OWNER)?;
+    handle.verify_not_reparse(dir)?;
+    let final_dir = handle.final_path(dir)?;
+    if let Some(root) = must_be_under
+        && !path_is_within_or_equal(&final_dir, root)
+    {
+        return Err(PlatformError::Os(format!(
+            "refusing service directory '{}' outside '{}'",
+            final_dir.display(),
+            root.display()
+        )));
+    }
+    if !created {
+        handle.verify_owner(&final_dir, &[SYSTEM_SID_STR, ADMINS_SID_STR])?;
+    }
+    handle.apply_admin_only_dacl(&final_dir)?;
+    Ok(final_dir)
+}
+
+fn lock_existing_path_within(path: &Path, canon_dir: &Path) -> Result<(), PlatformError> {
+    let handle = OwnedHandle::open_no_reparse(path, READ_CONTROL | WRITE_DAC | WRITE_OWNER)?;
+    handle.verify_not_reparse(path)?;
+    let final_path = handle.final_path(path)?;
+    if normalize_win_path(&final_path) == normalize_win_path(canon_dir)
+        || !path_is_within_or_equal(&final_path, canon_dir)
+    {
+        return Err(PlatformError::Os(format!(
+            "refusing service file '{}' outside protected directory '{}'",
+            final_path.display(),
+            canon_dir.display()
+        )));
+    }
+    handle.verify_owner(&final_path, &[SYSTEM_SID_STR, ADMINS_SID_STR])?;
+    handle.apply_admin_only_dacl(&final_path)?;
     Ok(())
 }
 
@@ -275,68 +521,6 @@ fn create_protected_directory(dir: &Path) -> Result<bool, PlatformError> {
     )))
 }
 
-fn verify_owner_and_no_symlink(path: &Path, allowed_sids: &[&str]) -> Result<(), PlatformError> {
-    let meta = fs::symlink_metadata(path).map_err(|err| {
-        PlatformError::Os(format!(
-            "cannot inspect service path '{}': {err}",
-            path.display()
-        ))
-    })?;
-    if meta.file_type().is_symlink() {
-        return Err(PlatformError::Os(format!(
-            "refusing symlinked service path '{}'",
-            path.display()
-        )));
-    }
-
-    let path_w = to_wide(&path.to_string_lossy());
-    let mut owner = ptr::null_mut();
-    let mut sd = ptr::null_mut();
-    #[expect(unsafe_code, reason = "Query current Windows object owner")]
-    // Safety: `path_w` is null-terminated and outputs point to stack locals.
-    let status = unsafe {
-        GetNamedSecurityInfoW(
-            path_w.as_ptr(),
-            SE_FILE_OBJECT,
-            OWNER_SECURITY_INFORMATION,
-            &mut owner,
-            ptr::null_mut(),
-            ptr::null_mut(),
-            ptr::null_mut(),
-            &mut sd,
-        )
-    };
-    if status != 0 || owner.is_null() || sd.is_null() {
-        if !sd.is_null() {
-            #[expect(unsafe_code, reason = "Free queried Windows security descriptor")]
-            // Safety: `sd` came from `GetNamedSecurityInfoW`.
-            unsafe {
-                let _ = LocalFree(sd);
-            }
-        }
-        return Err(PlatformError::Os(format!(
-            "GetNamedSecurityInfoW failed on '{}' with Win32 error {status}",
-            path.display()
-        )));
-    }
-
-    let trusted = allowed_sids
-        .iter()
-        .any(|sid_str| is_sid_equal(owner, sid_str));
-    #[expect(unsafe_code, reason = "Free queried Windows security descriptor")]
-    // Safety: `sd` is unused after owner comparison.
-    unsafe {
-        let _ = LocalFree(sd);
-    }
-    if !trusted {
-        return Err(PlatformError::Os(format!(
-            "refusing service path '{}' owned by an untrusted account",
-            path.display()
-        )));
-    }
-    Ok(())
-}
-
 fn is_sid_equal(owner: *mut c_void, sid_text: &str) -> bool {
     let sid_w = to_wide(sid_text);
     let mut target = ptr::null_mut();
@@ -377,82 +561,6 @@ fn parse_admin_sd() -> Result<*mut c_void, PlatformError> {
         )));
     }
     Ok(sd)
-}
-
-fn apply_admin_only_dacl(path: &Path) -> Result<(), PlatformError> {
-    let sd = parse_admin_sd()?;
-
-    let mut dacl_present = 0_i32;
-    let mut dacl = ptr::null_mut();
-    let mut dacl_defaulted = 0_i32;
-    #[expect(unsafe_code, reason = "Extract access list from parsed descriptor")]
-    // Safety: `sd` came from `ConvertStringSecurityDescriptorToSecurityDescriptorW`.
-    let got_dacl =
-        unsafe { GetSecurityDescriptorDacl(sd, &mut dacl_present, &mut dacl, &mut dacl_defaulted) };
-    if got_dacl == 0 || dacl_present == 0 || dacl.is_null() {
-        let err = last_error();
-        #[expect(unsafe_code, reason = "Free parsed Windows security descriptor")]
-        // Safety: `sd` is owned by this call.
-        unsafe {
-            let _ = LocalFree(sd);
-        }
-        return Err(PlatformError::Os(format!(
-            "GetSecurityDescriptorDacl failed with error {err}"
-        )));
-    }
-
-    let mut owner = ptr::null_mut();
-    let mut owner_defaulted = 0_i32;
-    #[expect(
-        unsafe_code,
-        reason = "Extract owner identifier from parsed descriptor"
-    )]
-    // Safety: `sd` came from `ConvertStringSecurityDescriptorToSecurityDescriptorW`.
-    let got_owner = unsafe { GetSecurityDescriptorOwner(sd, &mut owner, &mut owner_defaulted) };
-    if got_owner == 0 || owner.is_null() {
-        let err = last_error();
-        #[expect(unsafe_code, reason = "Free parsed Windows security descriptor")]
-        // Safety: `sd` is owned by this call.
-        unsafe {
-            let _ = LocalFree(sd);
-        }
-        return Err(PlatformError::Os(format!(
-            "GetSecurityDescriptorOwner failed with error {err}"
-        )));
-    }
-
-    let mut path_w = to_wide(&path.to_string_lossy());
-    let flags = OWNER_SECURITY_INFORMATION
-        | DACL_SECURITY_INFORMATION
-        | PROTECTED_DACL_SECURITY_INFORMATION;
-    #[expect(
-        unsafe_code,
-        reason = "Lock path owner and access to administrators and system"
-    )]
-    // Safety: `path_w` is null-terminated and `owner`/`dacl` borrow `sd`.
-    let status = unsafe {
-        SetNamedSecurityInfoW(
-            path_w.as_mut_ptr(),
-            SE_FILE_OBJECT,
-            flags,
-            owner,
-            ptr::null_mut(),
-            dacl,
-            ptr::null_mut(),
-        )
-    };
-    #[expect(unsafe_code, reason = "Free parsed Windows security descriptor")]
-    // Safety: `sd` is unused after `SetNamedSecurityInfoW`.
-    unsafe {
-        let _ = LocalFree(sd);
-    }
-    if status != 0 {
-        return Err(PlatformError::Os(format!(
-            "SetNamedSecurityInfoW failed on '{}' with Win32 error {status}",
-            path.display()
-        )));
-    }
-    Ok(())
 }
 
 fn normalize_win_path(path: &Path) -> String {

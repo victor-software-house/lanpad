@@ -114,6 +114,22 @@ unsafe extern "system" {
     fn OpenEventW(access: u32, inherit: i32, name: *const u16) -> *mut c_void;
     fn SetEvent(handle: *mut c_void) -> i32;
     pub(super) fn CreateDirectoryW(path: *const u16, attrs: *mut SecurityAttributes) -> i32;
+    pub(super) fn CreateFileW(
+        name: *const u16,
+        access: u32,
+        share: u32,
+        attrs: *mut c_void,
+        disposition: u32,
+        flags: u32,
+        template: *mut c_void,
+    ) -> *mut c_void;
+    pub(super) fn GetFinalPathNameByHandleW(
+        handle: *mut c_void,
+        buf: *mut u16,
+        buf_len: u32,
+        flags: u32,
+    ) -> u32;
+    pub(super) fn GetFileInformationByHandle(handle: *mut c_void, out: *mut c_void) -> i32;
 }
 
 #[expect(unsafe_code, reason = "Win32 advapi32 service and token bindings")]
@@ -196,8 +212,8 @@ unsafe extern "system" {
         out_owner: *mut *mut c_void,
         defaulted: *mut i32,
     ) -> i32;
-    pub(super) fn GetNamedSecurityInfoW(
-        name: *const u16,
+    pub(super) fn GetSecurityInfo(
+        handle: *mut c_void,
         obj_form: u32,
         sec_flags: u32,
         owner: *mut *mut c_void,
@@ -208,8 +224,8 @@ unsafe extern "system" {
     ) -> u32;
     pub(super) fn ConvertStringSidToSidW(text: *const u16, out_sid: *mut *mut c_void) -> i32;
     pub(super) fn EqualSid(sid1: *mut c_void, sid2: *mut c_void) -> i32;
-    pub(super) fn SetNamedSecurityInfoW(
-        name: *mut u16,
+    pub(super) fn SetSecurityInfo(
+        handle: *mut c_void,
         obj_form: u32,
         sec_flags: u32,
         owner: *mut c_void,
