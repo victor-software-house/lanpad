@@ -27,6 +27,7 @@ const OPEN_EXISTING: u32 = 3;
 const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0000_0010;
 const ADMIN_ONLY_SDDL: &str = "O:S-1-5-32-544D:P(A;OICI;FA;;;S-1-5-18)(A;OICI;FA;;;S-1-5-32-544)";
 const SYSTEM_SID_STR: &str = "S-1-5-18";
 const ADMINS_SID_STR: &str = "S-1-5-32-544";
@@ -108,6 +109,12 @@ impl OwnedHandle {
         if (record.file_attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
             return Err(PlatformError::Os(format!(
                 "refusing reparse point at service path '{}'",
+                path.display()
+            )));
+        }
+        if (record.file_attributes & FILE_ATTRIBUTE_DIRECTORY) == 0 && record.number_of_links > 1 {
+            return Err(PlatformError::Os(format!(
+                "refusing hard-linked service file '{}'",
                 path.display()
             )));
         }
