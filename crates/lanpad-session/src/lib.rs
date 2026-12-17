@@ -5,9 +5,11 @@
 //! Input streams get top priority while bulk data stays capped.
 
 mod config;
+pub mod driver;
 mod error;
 mod identity;
 mod session;
+pub mod store;
 mod tls;
 
 pub use config::{
@@ -20,3 +22,4 @@ pub use session::{
     BulkReceiver, BulkSender, ContactChannel, ControlReceiver, ControlSender, Server, Session,
     SessionParts, accept, connect, connect_with_config,
 };
+pub use store::{AllowedPeers, PeerEntry, PeerStore, StoreError, write_fingerprint};

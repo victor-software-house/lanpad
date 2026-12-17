@@ -496,6 +496,11 @@ impl ContactChannel {
         let rx = self.conn.accept_uni().await?;
         Ok(BulkReceiver { rx })
     }
+
+    /// Closes the Quick UDP Internet Connections (QUIC) link immediately.
+    pub fn close(&self) {
+        self.conn.close(0_u32.into(), b"session closed");
+    }
 }
 
 /// Ordered highest-priority sender half.
