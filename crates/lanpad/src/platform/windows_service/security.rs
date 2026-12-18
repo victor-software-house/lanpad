@@ -1,5 +1,4 @@
 use std::ffi::{OsString, c_void};
-use std::mem::size_of;
 use std::os::windows::ffi::OsStringExt;
 use std::path::{Component, Path, PathBuf};
 use std::{env, fs, io, ptr};
