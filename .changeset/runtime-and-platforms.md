@@ -1,7 +1,5 @@
 ---
 lanpad: minor
-lanpad-protocol: minor
-lanpad-session: minor
 ---
 
 Add screen layout math, key maps, and peer allowlists.

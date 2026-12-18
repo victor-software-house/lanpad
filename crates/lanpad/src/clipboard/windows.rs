@@ -10,15 +10,7 @@ use super::{
 const CF_DIB: u32 = 8;
 const CF_UNICODETEXT: u32 = 13;
 const GMEM_MOVEABLE: u32 = 0x0002;
-const STATIC_CLASS: &[u16] = &[
-    u16::from(b'S'),
-    u16::from(b'T'),
-    u16::from(b'A'),
-    u16::from(b'T'),
-    u16::from(b'I'),
-    u16::from(b'C'),
-    0,
-];
+const STATIC_CLASS: &[u16] = &[0x0053, 0x0054, 0x0041, 0x0054, 0x0049, 0x0043, 0];
 
 #[expect(unsafe_code, reason = "Win32 user32 clipboard bindings")]
 #[link(name = "user32")]

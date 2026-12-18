@@ -529,3 +529,89 @@ async fn bulk_inbox_idle_timeout_counts_stalled_stream_and_recovers() {
     inbox.close();
     server.close();
 }
+
+#[tokio::test]
+async fn aborted_bulk_sender_resets_stream_instead_of_delivering_partial_bytes() {
+    let Ok(mac) = Identity::ephemeral() else {
+        assert_eq!("mac identity failed", "");
+        return;
+    };
+    let Ok(win) = Identity::ephemeral() else {
+        assert_eq!("win identity failed", "");
+        return;
+    };
+    let cfg = SessionConfig {
+        bulk_rate_bytes_per_sec: 4 * 1024,
+        bulk_chunk_bytes: 256,
+        ..SessionConfig::default()
+    };
+    let Ok(mut server) = Server::bind(localhost_any(), &win, &[mac.public_key()], cfg) else {
+        assert_eq!("server bind failed", "");
+        return;
+    };
+    let Ok(addr) = server.local_addr() else {
+        assert_eq!("local_addr failed", "");
+        return;
+    };
+    let peer = Peer {
+        addr,
+        key: win.public_key(),
+    };
+    let (client_res, server_res) = tokio::join!(
+        timeout(
+            Duration::from_secs(5),
+            connect_with_config(&mac, &peer, cfg)
+        ),
+        timeout(Duration::from_secs(5), server.accept()),
+    );
+    let (Ok(Ok(client)), Ok(Ok(srv))) = (client_res, server_res) else {
+        assert_eq!("handshake failed", "");
+        return;
+    };
+
+    let client_parts = client.split();
+    let srv_parts = srv.split();
+    let mut inbox = client_parts.contacts.spawn_bulk_inbox(4);
+
+    let Ok(aborted_sender) = srv_parts.contacts.open_bulk_sender().await else {
+        assert_eq!("open aborted bulk sender failed", "");
+        return;
+    };
+    let partial = vec![0x5a_u8; 8 * 1024];
+    let abort_task = tokio::spawn(async move {
+        let _ = aborted_sender.send_all(&partial).await;
+    });
+    sleep(Duration::from_millis(60)).await;
+    abort_task.abort();
+    let _ = abort_task.await;
+
+    let Ok(healthy_sender) = srv_parts.contacts.open_bulk_sender().await else {
+        assert_eq!("open healthy bulk sender failed", "");
+        return;
+    };
+    assert_eq!(
+        healthy_sender
+            .send_all(b"complete-payload")
+            .await
+            .err()
+            .map(|e| e.to_string()),
+        None
+    );
+
+    let got = timeout(Duration::from_secs(3), inbox.recv()).await;
+    assert_eq!(
+        got.ok().flatten().as_deref(),
+        Some(b"complete-payload".as_slice())
+    );
+
+    let deadline = timeout(Duration::from_secs(2), async {
+        while inbox.dropped_count() == 0 {
+            sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await;
+    assert_eq!(deadline.err().map(|e| e.to_string()), None);
+
+    inbox.close();
+    server.close();
+}

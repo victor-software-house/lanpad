@@ -10,7 +10,7 @@ pub const MAX_CLIPBOARD_BYTES: usize = 32 * 1024 * 1024;
 
 const WIRE_MAGIC: &[u8; 4] = b"LPCL";
 const WIRE_VERSION: u8 = 1;
-const WIRE_HEADER_LEN: usize = 6;
+const WIRE_HEADER_LEN: usize = 10;
 const FLAG_CONCEALED: u8 = 0x80;
 const FLAG_FORMAT_MASK: u8 = 0x0f;
 
@@ -58,10 +58,12 @@ pub fn encode_payload(payload: &ClipboardPayload) -> Vec<u8> {
     } else {
         format_tag
     };
+    let payload_len = u32::try_from(payload.data.len()).unwrap_or(u32::MAX);
     let mut out = Vec::with_capacity(WIRE_HEADER_LEN.saturating_add(payload.data.len()));
     out.extend_from_slice(WIRE_MAGIC);
     out.push(WIRE_VERSION);
     out.push(flags);
+    out.extend_from_slice(&payload_len.to_be_bytes());
     out.extend_from_slice(&payload.data);
     out
 }
@@ -76,6 +78,11 @@ pub fn decode_payload(raw: &[u8]) -> Option<ClipboardPayload> {
         return None;
     }
     let flags = raw[5];
+    let declared_len = usize::try_from(u32::from_be_bytes(raw[6..10].try_into().ok()?)).ok()?;
+    let body = &raw[WIRE_HEADER_LEN..];
+    if body.len() != declared_len {
+        return None;
+    }
     let format = match flags & FLAG_FORMAT_MASK {
         1 => ClipboardFormat::Text,
         2 => ClipboardFormat::Html,
@@ -89,7 +96,7 @@ pub fn decode_payload(raw: &[u8]) -> Option<ClipboardPayload> {
     };
     Some(ClipboardPayload {
         format,
-        data: raw[WIRE_HEADER_LEN..].to_vec(),
+        data: body.to_vec(),
         sensitivity,
     })
 }
@@ -210,7 +217,6 @@ pub fn cf_dib_to_png(dib: &[u8]) -> Option<Vec<u8>> {
     }
 
     let use_source_alpha = bpp == 4
-        && compression == 3
         && (0..height).any(|y| {
             let src_row = if top_down { y } else { height - 1 - y };
             let row_start = pixel_offset + src_row * src_stride;

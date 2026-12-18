@@ -391,6 +391,7 @@ impl Session {
             tx,
             rate_bytes_per_sec: self.config.bulk_rate_bytes_per_sec,
             chunk_bytes: self.config.bulk_chunk_bytes,
+            finished: false,
         })
     }
 
@@ -485,6 +486,7 @@ impl ContactChannel {
             tx,
             rate_bytes_per_sec: self.config.bulk_rate_bytes_per_sec,
             chunk_bytes: self.config.bulk_chunk_bytes,
+            finished: false,
         })
     }
 
@@ -581,6 +583,15 @@ pub struct BulkSender {
     tx: SendStream,
     rate_bytes_per_sec: usize,
     chunk_bytes: usize,
+    finished: bool,
+}
+
+impl Drop for BulkSender {
+    fn drop(&mut self) {
+        if !self.finished {
+            let _ = self.tx.reset(1_u32.into());
+        }
+    }
 }
 
 impl Debug for BulkSender {
@@ -625,6 +636,7 @@ impl BulkSender {
             }
         }
         let _ = self.tx.finish();
+        self.finished = true;
         Ok(())
     }
 }

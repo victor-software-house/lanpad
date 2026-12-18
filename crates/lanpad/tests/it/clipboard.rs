@@ -68,9 +68,10 @@ fn wire_codec_round_trips_formats_and_rejects_bad_frames() {
     assert_eq!(decode_payload(&encode_payload(&png)), Some(png));
 
     assert_eq!(decode_payload(b"short"), None);
-    assert_eq!(decode_payload(b"XXXX\x01\x01ok"), None);
-    assert_eq!(decode_payload(b"LPCL\x02\x01ok"), None);
-    assert_eq!(decode_payload(b"LPCL\x01\x09ok"), None);
+    assert_eq!(decode_payload(b"XXXX\x01\x01\x00\x00\x00\x02ok"), None);
+    assert_eq!(decode_payload(b"LPCL\x02\x01\x00\x00\x00\x02ok"), None);
+    assert_eq!(decode_payload(b"LPCL\x01\x09\x00\x00\x00\x02ok"), None);
+    assert_eq!(decode_payload(b"LPCL\x01\x01\x00\x00\x00\x05ok"), None);
 }
 
 #[test]
@@ -125,6 +126,14 @@ fn cf_dib_to_png_encodes_valid_png_chunks_and_rejects_invalid_headers() {
         assert_eq!(bytes[49 + 3], 255);
     }
 
+    let dib32_bi_rgb_alpha = build_test_dib(1, 1, 32, 0);
+    let png_alpha = cf_dib_to_png(&dib32_bi_rgb_alpha);
+    assert!(png_alpha.is_some());
+    if let Some(bytes) = png_alpha {
+        // Non-zero source alpha in 32-bit BI_RGB is preserved.
+        assert_eq!(bytes[49 + 3], 0xfe);
+    }
+
     assert_eq!(cf_dib_to_png(&[0_u8; 10]), None);
     assert_eq!(cf_dib_to_png(&build_test_dib(0, 2, 24, 0)), None);
     assert_eq!(cf_dib_to_png(&build_test_dib(2, 2, 16, 0)), None);
@@ -159,7 +168,7 @@ fn tracker_and_watcher_deduplicate_and_suppress_echoes() {
 
     let oversized = ClipboardPayload {
         format: ClipboardFormat::Png,
-        data: vec![0_u8; MAX_CLIPBOARD_BYTES - 5],
+        data: vec![0_u8; MAX_CLIPBOARD_BYTES - 9],
         sensitivity: ClipboardSensitivity::Normal,
     };
     assert_eq!(tracker.accept_local(12, oversized.clone()), None);

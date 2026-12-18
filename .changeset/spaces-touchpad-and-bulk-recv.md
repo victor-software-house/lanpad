@@ -1,6 +1,5 @@
 ---
 lanpad: patch
-lanpad-session: minor
 ---
 
 Keep the Mac focus window on all Spaces so focus moves do not switch Spaces.
