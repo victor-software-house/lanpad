@@ -97,7 +97,7 @@ impl CursorControl for MacCursorControl {
         if let Ok(mut b) = self.state.barrier.lock() {
             b.reset();
         }
-        let (x, y) = primary_display_rect().norm_to_entry_point(edge, edge_pos, 4.0);
+        let (x, y) = primary_display_rect().norm_to_entry_point(edge, edge_pos, 12.0);
         schedule_leave_on_main(&self.state, x, y);
     }
 
@@ -202,7 +202,7 @@ fn schedule_leave_on_main(state: &Arc<TapState>, x: f64, y: f64) {
     let now_us = u64::try_from(state.start_instant.elapsed().as_micros()).unwrap_or(u64::MAX);
     state
         .cooldown_until_us
-        .store(now_us.saturating_add(40_000), Ordering::Relaxed);
+        .store(now_us.saturating_add(100_000), Ordering::Relaxed);
     let ctx = Box::into_raw(Box::new((x, y))).cast::<c_void>();
     dispatch_on_main(leave_remote_on_main, ctx);
 }
@@ -224,7 +224,10 @@ fn run_event_tap_loop(
         | (1 << 22)
         | (1 << 25)
         | (1 << 26)
-        | (1 << 27);
+        | (1 << 27)
+        | (1 << 29)
+        | (1 << 30)
+        | (1 << 31);
     let tap_ref = Arc::clone(&state);
     let state_ptr = Arc::into_raw(state).cast_mut().cast::<c_void>();
     let tap = create_event_tap(mask, event_tap_callback, state_ptr);
@@ -319,8 +322,12 @@ extern "C" fn event_tap_callback(
 }
 
 fn forward_focused_event(state: &TapState, raw_kind: u32, raw_event: *const c_void, at_us: u64) {
+    let trackpad_active = state.active_fingers.load(Ordering::Relaxed) > 0;
     match raw_kind {
         5 | 6 | 7 | 27 => {
+            if trackpad_active {
+                return;
+            }
             let dx = clamp_i16(read_double(raw_event, FIELD_MOUSE_DELTA_X));
             let dy = clamp_i16(read_double(raw_event, FIELD_MOUSE_DELTA_Y));
             if dx != 0 || dy != 0 {
@@ -341,6 +348,9 @@ fn forward_focused_event(state: &TapState, raw_kind: u32, raw_event: *const c_vo
             }
         }
         22 => {
+            if trackpad_active {
+                return;
+            }
             let dy = i16::try_from(read_int(raw_event, FIELD_SCROLL_DELTA_AXIS1))
                 .unwrap_or(0)
                 .saturating_mul(120);

@@ -217,7 +217,7 @@ impl InputInjector for WindowsInjector {
     fn warp_to_entry(&mut self, return_edge: Edge, edge_pos: EdgePosition) {
         self.last_desktop_check = None;
         let bounds = primary_display_rect();
-        let (fx, fy) = bounds.norm_to_entry_point(return_edge, edge_pos, 6.0);
+        let (fx, fy) = bounds.norm_to_entry_point(return_edge, edge_pos, 16.0);
         #[expect(
             clippy::as_conversions,
             clippy::cast_possible_truncation,

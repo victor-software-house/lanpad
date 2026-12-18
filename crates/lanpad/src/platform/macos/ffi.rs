@@ -283,16 +283,20 @@ pub(super) extern "C" fn enter_remote_on_main(_ctx: *mut c_void) {
     }
     let app = shared_ns_application();
     if !app.is_null() {
+        objc_send_void(app, c"activate");
         objc_send_u8(app, c"activateIgnoringOtherApps:", 1);
     }
     avoid_hesitating_cursor();
     enable_background_cursor();
     let bounds = primary_display_rect();
     let park = CgPoint {
-        x: bounds.x + bounds.width - 1.0,
-        y: bounds.y + bounds.height - 1.0,
+        x: bounds.x + bounds.width * 0.5,
+        y: bounds.y + bounds.height * 0.5,
     };
-    #[expect(unsafe_code, reason = "Park macOS cursor at corner before hiding")]
+    #[expect(
+        unsafe_code,
+        reason = "Park macOS cursor at display center before hiding"
+    )]
     // Safety: `park` stores finite screen coordinates within display bounds.
     unsafe {
         let _ = CGWarpMouseCursorPosition(park);
