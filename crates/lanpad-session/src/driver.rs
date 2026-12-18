@@ -22,6 +22,40 @@ use crate::session::ContactChannel;
 
 pub(super) const CLIPBOARD_POLL_INTERVAL: Duration = Duration::from_millis(250);
 pub(super) const BULK_INBOX_CAPACITY: usize = 8;
+pub(super) const CLIPBOARD_OUTBOUND_CAPACITY: usize = 32;
+
+/// Bounded handle for queuing asynchronous outbound clipboard messages.
+#[derive(Debug, Clone)]
+pub struct ClipboardTx {
+    tx: mpsc::Sender<Vec<u8>>,
+}
+
+impl ClipboardTx {
+    pub(super) const fn new(tx: mpsc::Sender<Vec<u8>>) -> Self {
+        Self { tx }
+    }
+
+    /// Enqueues an encoded clipboard frame without blocking, returning `false`
+    /// when the channel is full or closed.
+    #[must_use]
+    pub fn try_send(&self, bytes: Vec<u8>) -> bool {
+        self.tx.try_send(bytes).is_ok()
+    }
+}
+
+pub(super) fn spawn_bulk_send(
+    contacts: &ContactChannel,
+    bytes: Vec<u8>,
+    bulk_sends: &mut JoinSet<()>,
+) {
+    while bulk_sends.try_join_next().is_some() {}
+    let ch = contacts.clone();
+    bulk_sends.spawn(async move {
+        if let Ok(sender) = ch.open_bulk_sender().await {
+            let _ = sender.send_all(&bytes).await;
+        }
+    });
+}
 
 pub(super) fn spawn_clipboard_send(
     contacts: &ContactChannel,
@@ -32,13 +66,7 @@ pub(super) fn spawn_clipboard_send(
     let Some(bytes) = poll() else {
         return;
     };
-    bulk_sends.abort_all();
-    let ch = contacts.clone();
-    bulk_sends.spawn(async move {
-        if let Ok(sender) = ch.open_bulk_sender().await {
-            let _ = sender.send_all(&bytes).await;
-        }
-    });
+    spawn_bulk_send(contacts, bytes, bulk_sends);
 }
 
 /// Interval between settle-repeat contact datagrams after fingers settle.
@@ -229,6 +257,12 @@ pub trait CursorControl: Send {
     /// Returns the trackpad size in tenths of a millimeter.
     fn pad_size(&self) -> PadSize;
 
+    /// Binds the active session's asynchronous clipboard outbound channel.
+    fn attach_clipboard_tx(&mut self, _tx: ClipboardTx) {}
+
+    /// Detaches the active clipboard outbound channel when a session ends.
+    fn detach_clipboard_tx(&mut self) {}
+
     /// Reads an encoded outbound clipboard payload if the local clipboard
     /// changed.
     fn poll_clipboard(&mut self) -> Option<Vec<u8>> {
@@ -261,6 +295,12 @@ pub trait InputInjector: Send {
 
     /// Checks if the cursor crossed `return_edge` and returns where it crossed.
     fn poll_return_edge(&mut self, return_edge: Edge) -> Option<EdgePosition>;
+
+    /// Binds the active session's asynchronous clipboard outbound channel.
+    fn attach_clipboard_tx(&mut self, _tx: ClipboardTx) {}
+
+    /// Detaches the active clipboard outbound channel when a session ends.
+    fn detach_clipboard_tx(&mut self) {}
 
     /// Reads an encoded outbound clipboard payload if the local clipboard
     /// changed.

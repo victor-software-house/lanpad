@@ -14,8 +14,8 @@ use lanpad_protocol::protocol::{
 };
 use lanpad_protocol::topology::{BarrierTrigger, Edge, EdgeBarrier, EdgeBarrierConfig};
 use lanpad_session::driver::{
-    ButtonState, CaptureInput, CursorControl, SenderConfig, SenderHandle, ShutdownHandle,
-    capture_channel, run_sender_blocking, shutdown_channel,
+    ButtonState, CaptureInput, ClipboardTx, CursorControl, SenderConfig, SenderHandle,
+    ShutdownHandle, capture_channel, run_sender_blocking, shutdown_channel,
 };
 use lanpad_session::{Identity, Peer};
 
@@ -128,6 +128,14 @@ impl CursorControl for MacCursorControl {
             width: 1300,
             height: 820,
         }
+    }
+
+    fn attach_clipboard_tx(&mut self, tx: ClipboardTx) {
+        self.clipboard.attach_tx(tx);
+    }
+
+    fn detach_clipboard_tx(&mut self) {
+        self.clipboard.detach_tx();
     }
 
     fn poll_clipboard(&mut self) -> Option<Vec<u8>> {
