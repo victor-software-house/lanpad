@@ -20,7 +20,7 @@ struct Guid {
 
 // `image/png` encoder class identifier
 // `{557CF406-1A04-11D3-9A73-0000F81EF32E}`.
-const CLSID_ENCODER_PNG: Guid = Guid {
+static CLSID_ENCODER_PNG: Guid = Guid {
     data1: 0x557c_f406,
     data2: 0x1a04,
     data3: 0x11d3,
