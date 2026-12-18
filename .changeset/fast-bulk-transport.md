@@ -1,6 +1,4 @@
 ---
-lanpad-protocol: patch
-lanpad-session: patch
 lanpad: patch
 ---
 
