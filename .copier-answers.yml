@@ -1,5 +1,5 @@
 # Changes here will be overwritten by Copier; edit with `copier update --data`.
-_commit: v0.0.236
+_commit: v0.0.238
 _src_path: https://github.com/victor-software-house/templates.git
 build_os: linux
 cargo_min_publish_age: 3 days
@@ -69,6 +69,7 @@ pieces_extra:
 platforms:
 - linux-x64
 - macos-arm64
+- windows-x64
 project: rust-crate
 prose_fail_level: suggestion
 published: true

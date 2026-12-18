@@ -44,3 +44,13 @@ internal_authors = [
   "github-actions[bot]",
   "vsh-changeset-version[bot]",
 ]
+
+[assets]
+bin = "lanpad"
+
+[assets.darwin-arm64]
+macos_signing = "app"
+
+[assets.windows-x64]
+
+[packslip]
