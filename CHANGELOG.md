@@ -1,5 +1,13 @@
 # Changelog
 
+## lanpad [0.0.3](https://github.com/victor-software-house/lanpad/compare/v0.0.2...v0.0.3) - 2026-12-18
+
+- Block Mac trackpad gestures while on Windows so the Mac side stays still.
+  Stop sending extra mouse moves and scroll events when trackpad fingers are down.
+  Park the hidden Mac cursor at screen center and raise the edge inset to stop focus bounce ([`3919701`](https://github.com/victor-software-house/lanpad/commit/39197012917e7d1309238ccd58eab106fb865491)).
+- Fix Windows service startup.
+  Add `TOKEN_ADJUST_DEFAULT` to the token mask so the service can start the receiver ([`39e50f6`](https://github.com/victor-software-house/lanpad/commit/39e50f6749b3df5bdb2a4ffcbce72db1e8699c31)).
+
 ## lanpad [0.0.2](https://github.com/victor-software-house/lanpad/compare/v0.0.1...v0.0.2) - 2026-12-18
 
 - Add bidirectional clipboard sync for text, markup, screenshots, and concealed secrets over rate-capped bulk streams.
