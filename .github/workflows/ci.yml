@@ -42,7 +42,7 @@ jobs:
       pull-requests: read
     uses: victor-software-house/actions/.github/workflows/rust-ci.yml@c36ca36fe657ad69a0f5e445c1be0628fe63b02a # main, 2026-12-18
     with:
-      mise-version: 2026.12.7
+      mise-version: 2026.12.11
       advisories: true
       semver: true
       coverage: true

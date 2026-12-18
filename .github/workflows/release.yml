@@ -33,7 +33,7 @@ jobs:
     with:
       publish: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
       version-pr: ${{ github.event_name == 'push' }}
-      mise-version: 2026.12.7
+      mise-version: 2026.12.11
       mise-env: ci,release
       crates-io-trusted-publishing: true
       runner: '["ubuntu-26.04"]'
