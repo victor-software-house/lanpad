@@ -26,6 +26,7 @@ use super::{
     DEFAULT_TOUCHPAD_HEIGHT_HIMETRIC, DEFAULT_TOUCHPAD_WIDTH_HIMETRIC, PlatformError,
     TOUCHPAD_SCALE_ENV, parse_touchpad_scale, scale_touchpad_himetric,
 };
+use crate::clipboard::ClipboardWatcher;
 
 const DESKTOP_POLL_INTERVAL: Duration = Duration::from_millis(250);
 
@@ -44,6 +45,7 @@ pub(super) struct WindowsInjector {
     last_single_contact: Option<(u16, u16)>,
     last_finger_count: Option<usize>,
     barrier: EdgeBarrier,
+    clipboard: ClipboardWatcher,
 }
 
 impl WindowsInjector {
@@ -73,6 +75,7 @@ impl WindowsInjector {
                 shared_edge: return_edge,
                 ..EdgeBarrierConfig::default()
             }),
+            clipboard: ClipboardWatcher::new(),
         };
         this.ensure_active_desktop();
         this
@@ -263,6 +266,14 @@ impl InputInjector for WindowsInjector {
             BarrierTrigger::Cross { edge: _, edge_pos } => Some(edge_pos),
             BarrierTrigger::Stay => None,
         }
+    }
+
+    fn poll_clipboard(&mut self) -> Option<Vec<u8>> {
+        self.clipboard.poll_encoded()
+    }
+
+    fn apply_clipboard(&mut self, payload: &[u8]) {
+        self.clipboard.apply_encoded(payload);
     }
 }
 

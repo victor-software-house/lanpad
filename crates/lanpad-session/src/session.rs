@@ -9,8 +9,8 @@ use lanpad_protocol::protocol::{
     ContactFrame, Decode, Encode, ReturnRequest, Setup, StreamMessage,
 };
 use quinn::{
-    ClientConfig, Connection, Endpoint, Incoming, ReadError, ReadExactError, RecvStream,
-    SendStream, ServerConfig, TokioRuntime, WriteError,
+    ClientConfig, Connection, Endpoint, Incoming, ReadError, ReadExactError, ReadToEndError,
+    RecvStream, SendStream, ServerConfig, TokioRuntime, WriteError,
 };
 use rustls::pki_types::CertificateDer;
 use tokio::sync::mpsc;
@@ -649,6 +649,41 @@ impl BulkReceiver {
     /// payload.
     pub async fn read_all(mut self) -> Result<Vec<u8>, SessionError> {
         Ok(self.rx.read_to_end(MAX_BULK_PAYLOAD_BYTES).await?)
+    }
+
+    /// Reads all payload bytes up to the bulk cap, resetting `idle_timeout` on
+    /// each chunk.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::Io`] on idle timeout,
+    /// [`SessionError::FrameTooLarge`] over 32 MiB, or
+    /// [`SessionError::ReadToEnd`] on stream failure.
+    pub async fn read_all_with_idle_timeout(
+        mut self,
+        idle_timeout: Duration,
+    ) -> Result<Vec<u8>, SessionError> {
+        let mut out = Vec::new();
+        loop {
+            let Ok(chunk_res) = timeout(idle_timeout, self.rx.read_chunk(64 * 1024, true)).await
+            else {
+                return Err(SessionError::Io(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "bulk stream read idle timeout",
+                )));
+            };
+            let Some(chunk) = chunk_res.map_err(ReadToEndError::Read)? else {
+                return Ok(out);
+            };
+            let next_len = out.len().saturating_add(chunk.bytes.len());
+            if next_len > MAX_BULK_PAYLOAD_BYTES {
+                return Err(SessionError::FrameTooLarge {
+                    len: next_len,
+                    max: MAX_BULK_PAYLOAD_BYTES,
+                });
+            }
+            out.extend_from_slice(&chunk.bytes);
+        }
     }
 }
 

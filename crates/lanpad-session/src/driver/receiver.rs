@@ -1,9 +1,13 @@
 use lanpad_protocol::focus::ReceiverState;
 use lanpad_protocol::protocol::{ConnectionId, PROTOCOL_VERSION, Setup, StreamMessage};
 use tokio::runtime::Builder as RuntimeBuilder;
-use tokio::time::Instant;
+use tokio::task::JoinSet;
+use tokio::time::{Instant, MissedTickBehavior, interval};
 
-use super::{InputInjector, ReceiverConfig, ShutdownSignal};
+use super::{
+    BULK_INBOX_CAPACITY, CLIPBOARD_POLL_INTERVAL, InputInjector, ReceiverConfig, ShutdownSignal,
+    spawn_clipboard_send,
+};
 use crate::error::SessionError;
 use crate::identity::{Identity, PublicKey};
 use crate::session::{
@@ -82,16 +86,21 @@ async fn drive_receiver(
     control_rx: &mut ControlReceiver,
 ) -> Result<(), SessionError> {
     let started = Instant::now();
-    loop {
+    let mut bulk_inbox = contacts.spawn_bulk_inbox(BULK_INBOX_CAPACITY);
+    let mut bulk_sends = JoinSet::new();
+    let mut clip_tick = interval(CLIPBOARD_POLL_INTERVAL);
+    clip_tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+
+    let exit_result = loop {
         if shutdown.is_triggered() {
-            return Ok(());
+            break Ok(());
         }
         tokio::select! {
             () = shutdown.wait() => {
-                return Ok(());
+                break Ok(());
             }
             stream_res = control_rx.recv_stream() => {
-                let Ok(msg) = stream_res else { return Ok(()) };
+                let Ok(msg) = stream_res else { break Ok(()) };
                 if let StreamMessage::Enter { epoch: _, edge_pos } = msg {
                     injector.ensure_active_desktop();
                     injector.warp_to_entry(config.return_edge, edge_pos);
@@ -100,7 +109,9 @@ async fn drive_receiver(
                 let effects = state.on_stream(conn_id, msg, recv_at_us);
                 injector.ensure_active_desktop();
                 injector.apply(&effects);
-                maybe_send_return(state, injector, config, control_tx).await?;
+                if let Err(err) = maybe_send_return(state, injector, config, control_tx).await {
+                    break Err(err);
+                }
             }
             dgram_res = contacts.recv_frame() => {
                 match dgram_res {
@@ -108,14 +119,25 @@ async fn drive_receiver(
                         let effects = state.on_datagram(conn_id, frame);
                         injector.ensure_active_desktop();
                         injector.apply(&effects);
-                        maybe_send_return(state, injector, config, control_tx).await?;
+                        if let Err(err) = maybe_send_return(state, injector, config, control_tx).await {
+                            break Err(err);
+                        }
                     }
                     Err(SessionError::Codec(_)) => {}
-                    Err(_) => return Ok(()),
+                    Err(_) => break Ok(()),
                 }
             }
+            Some(bytes) = bulk_inbox.recv() => {
+                injector.apply_clipboard(&bytes);
+            }
+            _ = clip_tick.tick() => {
+                spawn_clipboard_send(contacts, || injector.poll_clipboard(), &mut bulk_sends);
+            }
         }
-    }
+    };
+    bulk_inbox.close();
+    bulk_sends.abort_all();
+    exit_result
 }
 
 async fn maybe_send_return(

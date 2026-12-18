@@ -15,8 +15,31 @@ use lanpad_protocol::topology::Edge;
 pub use receiver::{run_receiver_blocking, run_receiver_loop, run_receiver_session};
 pub use sender::{run_sender_blocking, run_sender_loop, run_sender_session};
 use tokio::sync::{mpsc, watch};
+use tokio::task::JoinSet;
 
 use crate::config::{Peer, SessionConfig};
+use crate::session::ContactChannel;
+
+pub(super) const CLIPBOARD_POLL_INTERVAL: Duration = Duration::from_millis(250);
+pub(super) const BULK_INBOX_CAPACITY: usize = 8;
+
+pub(super) fn spawn_clipboard_send(
+    contacts: &ContactChannel,
+    poll: impl FnOnce() -> Option<Vec<u8>>,
+    bulk_sends: &mut JoinSet<()>,
+) {
+    while bulk_sends.try_join_next().is_some() {}
+    let Some(bytes) = poll() else {
+        return;
+    };
+    bulk_sends.abort_all();
+    let ch = contacts.clone();
+    bulk_sends.spawn(async move {
+        if let Ok(sender) = ch.open_bulk_sender().await {
+            let _ = sender.send_all(&bytes).await;
+        }
+    });
+}
 
 /// Interval between settle-repeat contact datagrams after fingers settle.
 pub const DEFAULT_SETTLE_REPEAT_INTERVAL: Duration = Duration::from_millis(8);
@@ -205,6 +228,15 @@ pub trait CursorControl: Send {
 
     /// Returns the trackpad size in tenths of a millimeter.
     fn pad_size(&self) -> PadSize;
+
+    /// Reads an encoded outbound clipboard payload if the local clipboard
+    /// changed.
+    fn poll_clipboard(&mut self) -> Option<Vec<u8>> {
+        None
+    }
+
+    /// Applies an encoded clipboard payload received over a bulk stream.
+    fn apply_clipboard(&mut self, _payload: &[u8]) {}
 }
 
 /// Windows input playback and desktop switch hooks for the receiver loop.
@@ -229,6 +261,15 @@ pub trait InputInjector: Send {
 
     /// Checks if the cursor crossed `return_edge` and returns where it crossed.
     fn poll_return_edge(&mut self, return_edge: Edge) -> Option<EdgePosition>;
+
+    /// Reads an encoded outbound clipboard payload if the local clipboard
+    /// changed.
+    fn poll_clipboard(&mut self) -> Option<Vec<u8>> {
+        None
+    }
+
+    /// Applies an encoded clipboard payload received over a bulk stream.
+    fn apply_clipboard(&mut self, _payload: &[u8]) {}
 }
 
 /// Settings for the Mac sender loop.

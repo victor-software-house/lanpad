@@ -1,6 +1,7 @@
 //! Integration tests and facade re-export checks for `lanpad`.
 
 mod cli;
+mod clipboard;
 mod common;
 mod launchd;
 

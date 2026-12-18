@@ -25,6 +25,8 @@ struct CursorLog {
     hidden: bool,
     warped: Vec<(Edge, EdgePosition)>,
     shows: usize,
+    outbound_clipboard: Option<Vec<u8>>,
+    inbound_clipboard: Vec<Vec<u8>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -66,6 +68,19 @@ impl CursorControl for RecordingCursor {
             height: 820,
         }
     }
+
+    fn poll_clipboard(&mut self) -> Option<Vec<u8>> {
+        self.log
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.outbound_clipboard.take())
+    }
+
+    fn apply_clipboard(&mut self, payload: &[u8]) {
+        if let Ok(mut guard) = self.log.lock() {
+            guard.inbound_clipboard.push(payload.to_vec());
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -80,6 +95,8 @@ struct InjectorLog {
     warps: Vec<(Edge, EdgePosition)>,
     release_all_calls: usize,
     pending_return: Option<EdgePosition>,
+    outbound_clipboard: Option<Vec<u8>>,
+    inbound_clipboard: Vec<Vec<u8>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -149,6 +166,20 @@ impl InputInjector for RecordingInjector {
             .lock()
             .ok()
             .and_then(|mut guard| guard.pending_return.take())
+    }
+
+    fn poll_clipboard(&mut self) -> Option<Vec<u8>> {
+        self.log
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.outbound_clipboard.take())
+    }
+
+    fn apply_clipboard(&mut self, payload: &[u8]) {
+        if let Ok(mut guard) = self.log.lock() {
+            guard.inbound_clipboard.push(payload.to_vec());
+        }
+        self.notify.notify_waiters();
     }
 }
 
@@ -236,6 +267,33 @@ async fn verify_received_and_return(
         wait_res.err().map(|e| e.to_string()),
         None,
         "receiver should settle repeat within timeout"
+    );
+
+    if let Ok(mut guard) = cursor_log.lock() {
+        guard.outbound_clipboard = Some(b"mac-to-win".to_vec());
+    }
+    if let Ok(mut guard) = injector_log.lock() {
+        guard.outbound_clipboard = Some(b"win-to-mac".to_vec());
+    }
+    let clip_wait = timeout(Duration::from_secs(3), async {
+        loop {
+            let win_got = injector_log
+                .lock()
+                .is_ok_and(|g| g.inbound_clipboard == vec![b"mac-to-win".to_vec()]);
+            let mac_got = cursor_log
+                .lock()
+                .is_ok_and(|g| g.inbound_clipboard == vec![b"win-to-mac".to_vec()]);
+            if win_got && mac_got {
+                break;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert_eq!(
+        clip_wait.err().map(|e| e.to_string()),
+        None,
+        "bidirectional clipboard sync should complete"
     );
 
     if let Ok(mut guard) = injector_log.lock() {
