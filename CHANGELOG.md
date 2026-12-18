@@ -1,5 +1,18 @@
 # Changelog
 
+## lanpad [0.0.2](https://github.com/victor-software-house/lanpad/compare/v0.0.1...v0.0.2) - 2026-12-18
+
+- Add bidirectional clipboard sync for text, markup, screenshots, and concealed secrets over rate-capped bulk streams.
+  Use a per-chunk idle timeout and dropped-stream counter in `BulkInbox` ([`f6631fa`](https://github.com/victor-software-house/lanpad/commit/f6631fa23d33b63a3a9feec19f4f22a9ec432627)).
+- Reset unfinished bulk streams on drop instead of finishing them.
+  Add a byte length to clipboard frames and keep non-zero alpha in Windows bitmaps.
+  Build and publish signed Mac and Windows release binaries ([`757ddf1`](https://github.com/victor-software-house/lanpad/commit/757ddf1c6313150aa8f42bd338e81cb0fd6c9504)).
+- Add screen layout math, key maps, and peer allowlists.
+  Add Mac and Windows input drivers, network loops, CLI (command-line interface) commands, and service setup ([`2070796`](https://github.com/victor-software-house/lanpad/commit/20707963c2f95bcc1d0ca4c0b4bb752ca0844ca4)).
+- Keep the Mac focus window on all Spaces so focus moves do not switch Spaces.
+  Scale the Windows touchpad size from the screen size, with `LANPAD_TOUCHPAD_SCALE` as an override.
+  Add `BulkInbox` so large clipboard and image streams finish safely in the background ([`664c5c4`](https://github.com/victor-software-house/lanpad/commit/664c5c4e8569ed7316d60b558ef2617b31d59f36)).
+
 ## lanpad 0.0.1 - 2026-12-16
 
 - Split the workspace into three crates (`lanpad-protocol`, `lanpad-session`, and `lanpad`).
