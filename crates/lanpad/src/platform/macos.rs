@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 use std::{ptr, thread};
 
 use lanpad_protocol::keymap::{KeymapMode, mac_keycode_to_hid};
-use lanpad_protocol::protocol::{Buttons, EdgePosition, KeyEvent, MouseButton, PadSize, Screen};
+use lanpad_protocol::protocol::{
+    Buttons, Contacts, EdgePosition, KeyEvent, MouseButton, PadSize, Screen,
+};
 use lanpad_protocol::topology::{BarrierTrigger, Edge, EdgeBarrier, EdgeBarrierConfig};
 use lanpad_session::driver::{
     ButtonState, CaptureInput, CursorControl, SenderConfig, SenderHandle, ShutdownHandle,
@@ -20,8 +22,8 @@ use lanpad_session::{Identity, Peer};
 use self::ffi::{
     attach_and_run_tap, avoid_hesitating_cursor, create_event_tap, dispatch_on_main,
     enable_background_cursor, enter_remote_on_main, init_cocoa_window_server, leave_remote_on_main,
-    primary_display_rect, re_enable_tap, read_double, read_flags, read_int, read_location,
-    run_cf_loop, run_main_app_loop, signal_main_app_stop,
+    primary_display_rect, re_enable_tap, read_double, read_flags, read_hid_sender_id, read_int,
+    read_location, run_cf_loop, run_main_app_loop, signal_main_app_stop,
 };
 use self::multitouch::start_multitouch_devices;
 use super::PlatformError;
@@ -33,6 +35,8 @@ const FIELD_MOUSE_DELTA_X: u32 = 4;
 const FIELD_MOUSE_DELTA_Y: u32 = 5;
 const FIELD_SCROLL_DELTA_AXIS1: u32 = 11;
 const FIELD_SCROLL_DELTA_AXIS2: u32 = 12;
+const FIELD_SCROLL_IS_CONTINUOUS: u32 = 88;
+const TRACKPAD_FALLBACK_WINDOW_US: u64 = 250_000;
 
 const FLAG_SHIFT: u64 = 1 << 17;
 const FLAG_CONTROL: u64 = 1 << 18;
@@ -45,7 +49,10 @@ const EVENT_TAP_DISABLED_BY_USER: u32 = 0xffff_ffff;
 pub(super) struct TapState {
     pub(super) remote_focused: AtomicBool,
     pub(super) buttons: Mutex<Buttons>,
+    pub(super) last_contacts: Mutex<Contacts>,
     pub(super) active_fingers: AtomicUsize,
+    pub(super) last_touch_us: AtomicU64,
+    pub(super) trackpad_sender_ids: OnceLock<Vec<u64>>,
     pub(super) start_instant: Instant,
     barrier: Mutex<EdgeBarrier>,
     cooldown_until_us: AtomicU64,
@@ -78,6 +85,7 @@ impl CursorControl for MacCursorControl {
             .crossing_pending_until_us
             .store(0, Ordering::SeqCst);
         self.state.remote_focused.store(false, Ordering::SeqCst);
+        clear_trackpad_state(&self.state);
         if let Ok(mut b) = self.state.barrier.lock() {
             b.reset();
         }
@@ -94,6 +102,7 @@ impl CursorControl for MacCursorControl {
             .crossing_pending_until_us
             .store(0, Ordering::SeqCst);
         self.state.remote_focused.store(false, Ordering::SeqCst);
+        clear_trackpad_state(&self.state);
         if let Ok(mut b) = self.state.barrier.lock() {
             b.reset();
         }
@@ -144,7 +153,10 @@ pub(super) fn run_sender(
     let state = Arc::new(TapState {
         remote_focused: AtomicBool::new(false),
         buttons: Mutex::new(Buttons::EMPTY),
+        last_contacts: Mutex::new(Contacts::new()),
         active_fingers: AtomicUsize::new(0),
+        last_touch_us: AtomicU64::new(0),
+        trackpad_sender_ids: OnceLock::new(),
         start_instant: Instant::now(),
         barrier: Mutex::new(EdgeBarrier::new(EdgeBarrierConfig {
             shared_edge,
@@ -156,7 +168,8 @@ pub(super) fn run_sender(
         tx: cap_tx,
     });
     let _ = GLOBAL_STATE.set(Arc::clone(&state));
-    start_multitouch_devices()?;
+    let sender_ids = start_multitouch_devices()?;
+    let _ = state.trackpad_sender_ids.set(sender_ids);
 
     let (ready_tx, ready_rx) = std_mpsc::sync_channel::<Result<(), PlatformError>>(1);
     let tap_state = Arc::clone(&state);
@@ -321,11 +334,34 @@ extern "C" fn event_tap_callback(
     ptr::null_mut()
 }
 
+fn clear_trackpad_state(state: &TapState) {
+    if let Ok(mut guard) = state.buttons.lock() {
+        *guard = Buttons::EMPTY;
+    }
+    if let Ok(mut guard) = state.last_contacts.lock() {
+        *guard = Contacts::new();
+    }
+}
+
+fn is_trackpad_event(state: &TapState, raw_event: *const c_void, at_us: u64) -> bool {
+    if let Some(sender_id) = read_hid_sender_id(raw_event)
+        && let Some(ids) = state.trackpad_sender_ids.get()
+        && !ids.is_empty()
+    {
+        return ids.contains(&sender_id);
+    }
+    if state.active_fingers.load(Ordering::Relaxed) > 0 {
+        return true;
+    }
+    let last_touch = state.last_touch_us.load(Ordering::Relaxed);
+    last_touch != 0 && at_us.saturating_sub(last_touch) < TRACKPAD_FALLBACK_WINDOW_US
+}
+
 fn forward_focused_event(state: &TapState, raw_kind: u32, raw_event: *const c_void, at_us: u64) {
     let trackpad_active = state.active_fingers.load(Ordering::Relaxed) > 0;
     match raw_kind {
         5 | 6 | 7 | 27 => {
-            if trackpad_active {
+            if trackpad_active || is_trackpad_event(state, raw_event, at_us) {
                 return;
             }
             let dx = clamp_i16(read_double(raw_event, FIELD_MOUSE_DELTA_X));
@@ -336,19 +372,29 @@ fn forward_focused_event(state: &TapState, raw_kind: u32, raw_event: *const c_vo
                     .try_send(CaptureInput::PointerMove { dx, dy, at_us });
             }
         }
-        1 => update_button(state, MouseButton::Left, ButtonState::Pressed, at_us),
-        2 => update_button(state, MouseButton::Left, ButtonState::Released, at_us),
-        3 => update_button(state, MouseButton::Right, ButtonState::Pressed, at_us),
-        4 => update_button(state, MouseButton::Right, ButtonState::Released, at_us),
+        1..=4 => {
+            let (button, btn_state) = match raw_kind {
+                1 => (MouseButton::Left, ButtonState::Pressed),
+                2 => (MouseButton::Left, ButtonState::Released),
+                3 => (MouseButton::Right, ButtonState::Pressed),
+                _ => (MouseButton::Right, ButtonState::Released),
+            };
+            if is_trackpad_event(state, raw_event, at_us) {
+                update_trackpad_button(state, button, btn_state, at_us);
+            } else {
+                send_mouse_button(state, button, btn_state, at_us);
+            }
+        }
         25 | 26 => {
             if let Some(button) = other_mouse_button(read_int(raw_event, FIELD_MOUSE_BUTTON)) {
                 let btn_state =
                     if raw_kind == 25 { ButtonState::Pressed } else { ButtonState::Released };
-                update_button(state, button, btn_state, at_us);
+                send_mouse_button(state, button, btn_state, at_us);
             }
         }
         22 => {
-            if trackpad_active {
+            let is_continuous = read_int(raw_event, FIELD_SCROLL_IS_CONTINUOUS) != 0;
+            if trackpad_active || is_continuous || is_trackpad_event(state, raw_event, at_us) {
                 return;
             }
             let dy = i16::try_from(read_int(raw_event, FIELD_SCROLL_DELTA_AXIS1))
@@ -387,13 +433,40 @@ fn forward_focused_event(state: &TapState, raw_kind: u32, raw_event: *const c_vo
     }
 }
 
-fn update_button(state: &TapState, button: MouseButton, btn_state: ButtonState, at_us: u64) {
-    if let Ok(mut guard) = state.buttons.lock() {
+fn update_trackpad_button(
+    state: &TapState,
+    button: MouseButton,
+    btn_state: ButtonState,
+    at_us: u64,
+) {
+    let contacts = state
+        .last_contacts
+        .lock()
+        .map_or_else(|_| Contacts::new(), |g| *g);
+    let changed_buttons = state.buttons.lock().ok().and_then(|mut guard| {
+        let prev = *guard;
         match btn_state {
-            ButtonState::Pressed => guard.insert(button.mask()),
-            ButtonState::Released => guard.remove(button.mask()),
+            ButtonState::Pressed => {
+                if !contacts.is_empty() && state.active_fingers.load(Ordering::Relaxed) > 0 {
+                    guard.insert(button.mask());
+                }
+            }
+            ButtonState::Released => {
+                guard.remove(button.mask());
+            }
         }
+        (*guard != prev).then_some(*guard)
+    });
+    if let Some(buttons) = changed_buttons {
+        let _ = state.tx.try_send(CaptureInput::Contacts {
+            contacts,
+            buttons,
+            at_us,
+        });
     }
+}
+
+fn send_mouse_button(state: &TapState, button: MouseButton, btn_state: ButtonState, at_us: u64) {
     let _ = state.tx.try_send(CaptureInput::Button {
         button,
         state: btn_state,

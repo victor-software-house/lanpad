@@ -9,10 +9,11 @@ use lanpad::cli::{
 };
 use lanpad::keymap::KeymapMode;
 use lanpad::platform::{
-    DEFAULT_TOUCHPAD_HEIGHT_HIMETRIC, DEFAULT_TOUCHPAD_WIDTH_HIMETRIC, TOUCHPAD_SCALE_ENV,
-    parse_touchpad_scale, quote_windows_arg, scale_touchpad_himetric,
+    ClickpadButtonTransition, ClickpadState, DEFAULT_TOUCHPAD_HEIGHT_HIMETRIC,
+    DEFAULT_TOUCHPAD_WIDTH_HIMETRIC, TOUCHPAD_SCALE_ENV, parse_touchpad_scale, quote_windows_arg,
+    scale_touchpad_himetric,
 };
-use lanpad::protocol::{PadSize, Screen};
+use lanpad::protocol::{Buttons, PadSize, Screen};
 use lanpad::session::{PeerEntry, PeerStore, PublicKey};
 use lanpad::topology::Edge;
 
@@ -441,4 +442,72 @@ fn scales_touchpad_himetric_for_high_dpi_and_overrides() {
         ),
         (65_000, 1_000)
     );
+}
+
+#[test]
+fn clickpad_state_tracks_button_transitions_and_primary_contact() {
+    let mut state = ClickpadState::new();
+
+    // One finger touches down without a click.
+    assert_eq!(
+        state.update(&[3], Buttons::EMPTY),
+        (false, ClickpadButtonTransition::None, Some(3))
+    );
+
+    // Pressing down sends a down event.
+    assert_eq!(
+        state.update(&[3], Buttons::LEFT),
+        (true, ClickpadButtonTransition::FirstButtonDown, Some(3))
+    );
+
+    // Dragging while held sends no new change.
+    assert_eq!(
+        state.update(&[3], Buttons::LEFT),
+        (true, ClickpadButtonTransition::None, Some(3))
+    );
+
+    // A second finger keeps the first one active.
+    assert_eq!(
+        state.update(&[3, 7], Buttons::LEFT),
+        (true, ClickpadButtonTransition::None, Some(3))
+    );
+
+    // Letting go sends an up event.
+    assert_eq!(
+        state.update(&[3, 7], Buttons::EMPTY),
+        (false, ClickpadButtonTransition::FirstButtonUp, Some(3))
+    );
+
+    // Lifting the first finger moves focus to the next one.
+    assert_eq!(
+        state.update(&[7], Buttons::EMPTY),
+        (false, ClickpadButtonTransition::None, Some(7))
+    );
+
+    // A two-finger click presses the same pad switch.
+    assert_eq!(
+        state.update(&[7, 9], Buttons::RIGHT),
+        (true, ClickpadButtonTransition::FirstButtonDown, Some(7))
+    );
+
+    // Lifting all fingers while pressed ends the click.
+    assert_eq!(
+        state.update(&[], Buttons::RIGHT),
+        (false, ClickpadButtonTransition::FirstButtonUp, Some(7))
+    );
+    assert_eq!(
+        state.update(&[], Buttons::EMPTY),
+        (false, ClickpadButtonTransition::None, None)
+    );
+
+    // Full reset clears any held click.
+    assert_eq!(
+        state.update(&[2], Buttons::LEFT),
+        (true, ClickpadButtonTransition::FirstButtonDown, Some(2))
+    );
+    assert_eq!(
+        state.release_all(),
+        (ClickpadButtonTransition::FirstButtonUp, Some(2))
+    );
+    assert_eq!(state.release_all(), (ClickpadButtonTransition::None, None));
 }

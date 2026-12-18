@@ -105,6 +105,13 @@ unsafe extern "C" {
     fn CGEventGetIntegerValueField(event: *const c_void, field: u32) -> i64;
     fn CGEventGetDoubleValueField(event: *const c_void, field: u32) -> f64;
     fn CGEventGetFlags(event: *const c_void) -> u64;
+    fn CGEventCopyIOHIDEvent(event: *const c_void) -> *const c_void;
+}
+
+#[link(name = "IOKit", kind = "framework")]
+#[expect(unsafe_code, reason = "IOKit HID event sender query")]
+unsafe extern "C" {
+    fn IOHIDEventGetSenderID(event: *const c_void) -> u64;
 }
 
 pub(super) fn init_cocoa_window_server() {
@@ -248,6 +255,26 @@ pub(super) fn read_flags(ev: *const c_void) -> u64 {
     unsafe {
         CGEventGetFlags(ev)
     }
+}
+
+pub(super) fn read_hid_sender_id(ev: *const c_void) -> Option<u64> {
+    #[expect(unsafe_code, reason = "Copy underlying IOHIDEvent from CGEvent")]
+    // Safety: `ev` is a borrowed CGEvent ref valid during the tap callback.
+    let hid = unsafe { CGEventCopyIOHIDEvent(ev) };
+    if hid.is_null() {
+        return None;
+    }
+    #[expect(
+        unsafe_code,
+        reason = "Read IOHIDEvent sender registry ID and release retained ref"
+    )]
+    // Safety: `hid` is a retained non-null ref returned by `CGEventCopyIOHIDEvent`.
+    let sender_id = unsafe {
+        let id = IOHIDEventGetSenderID(hid);
+        CFRelease(hid);
+        id
+    };
+    (sender_id != 0).then_some(sender_id)
 }
 
 pub(super) fn dispatch_on_main(work: extern "C" fn(*mut c_void), ctx: *mut c_void) {

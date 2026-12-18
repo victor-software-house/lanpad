@@ -21,10 +21,15 @@ pub(super) const POINTER_FLAG_NONE: u32 = 0x0000_0000;
 pub(super) const POINTER_FLAG_INRANGE: u32 = 0x0000_0002;
 pub(super) const POINTER_FLAG_INCONTACT: u32 = 0x0000_0004;
 pub(super) const POINTER_FLAG_FIRSTBUTTON: u32 = 0x0000_0010;
+pub(super) const POINTER_FLAG_PRIMARY: u32 = 0x0000_2000;
 pub(super) const POINTER_FLAG_CONFIDENCE: u32 = 0x0000_4000;
 pub(super) const POINTER_FLAG_DOWN: u32 = 0x0001_0000;
 pub(super) const POINTER_FLAG_UPDATE: u32 = 0x0002_0000;
 pub(super) const POINTER_FLAG_UP: u32 = 0x0004_0000;
+
+pub(super) const POINTER_CHANGE_NONE: u32 = 0;
+pub(super) const POINTER_CHANGE_FIRSTBUTTON_DOWN: u32 = 1;
+pub(super) const POINTER_CHANGE_FIRSTBUTTON_UP: u32 = 2;
 
 const INPUT_MOUSE: u32 = 0;
 const INPUT_KEYBOARD: u32 = 1;
