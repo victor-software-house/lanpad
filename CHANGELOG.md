@@ -1,5 +1,16 @@
 # Changelog
 
+## lanpad [0.0.6](https://github.com/victor-software-house/lanpad/compare/v0.0.5...v0.0.6) - 2026-12-18
+
+### Breaking
+
+- Switch clipboard sync to fill-on-demand delayed rendering.
+  Send format names (`Text`, `Html`, `Rtf`, `Image`) on copy without reading bytes, then fetch only what gets pasted ([`27eebb0`](https://github.com/victor-software-house/lanpad/commit/27eebb0ba2944a3ace39576dd2fcee7d05830b90)).
+
+  Use `NSPasteboardItemDataProvider` and `ImageIO` on macOS.
+  Use delayed `SetClipboardData` (`WM_RENDERFORMAT`) with Graphics Device Interface Plus (`GDI+`) image conversion on Windows.
+  Bump the protocol version to 3.
+
 ## lanpad [0.0.5](https://github.com/victor-software-house/lanpad/compare/v0.0.4...v0.0.5) - 2026-12-18
 
 - Bump the protocol version to 2 for framed bulk streams.
