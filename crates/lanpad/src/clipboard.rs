@@ -69,7 +69,7 @@ pub fn encode_payload(payload: &ClipboardPayload) -> Vec<u8> {
 /// Decodes a bulk-stream wire frame into a [`ClipboardPayload`].
 #[must_use]
 pub fn decode_payload(raw: &[u8]) -> Option<ClipboardPayload> {
-    if raw.len() < WIRE_HEADER_LEN || raw.len() > WIRE_HEADER_LEN + MAX_CLIPBOARD_BYTES {
+    if raw.len() < WIRE_HEADER_LEN || raw.len() > MAX_CLIPBOARD_BYTES {
         return None;
     }
     if &raw[0..4] != WIRE_MAGIC || raw[4] != WIRE_VERSION {
@@ -209,6 +209,14 @@ pub fn cf_dib_to_png(dib: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
 
+    let use_source_alpha = bpp == 4
+        && compression == 3
+        && (0..height).any(|y| {
+            let src_row = if top_down { y } else { height - 1 - y };
+            let row_start = pixel_offset + src_row * src_stride;
+            (0..width).any(|x| dib.get(row_start + x * bpp + 3).copied().unwrap_or(0) != 0)
+        });
+
     let mut scanlines = Vec::with_capacity(raw_len);
     for y in 0..height {
         scanlines.push(0_u8);
@@ -219,7 +227,7 @@ pub fn cf_dib_to_png(dib: &[u8]) -> Option<Vec<u8>> {
             let b = *dib.get(idx)?;
             let g = *dib.get(idx + 1)?;
             let r = *dib.get(idx + 2)?;
-            let a = if bpp == 4 { *dib.get(idx + 3)? } else { 255 };
+            let a = if use_source_alpha { *dib.get(idx + 3)? } else { 255 };
             scanlines.extend_from_slice(&[r, g, b, a]);
         }
     }
@@ -332,7 +340,7 @@ impl ClipboardTracker {
             return None;
         }
         self.last_seq = seq;
-        if payload.data.len() > MAX_CLIPBOARD_BYTES {
+        if payload.data.len().saturating_add(WIRE_HEADER_LEN) > MAX_CLIPBOARD_BYTES {
             return None;
         }
         let fp = payload_fingerprint(payload.format, &payload.data);
@@ -346,7 +354,7 @@ impl ClipboardTracker {
     /// Checks whether a remote payload should be written locally.
     #[must_use]
     pub fn should_apply_remote(&self, payload: &ClipboardPayload) -> bool {
-        if payload.data.len() > MAX_CLIPBOARD_BYTES {
+        if payload.data.len().saturating_add(WIRE_HEADER_LEN) > MAX_CLIPBOARD_BYTES {
             return false;
         }
         let fp = payload_fingerprint(payload.format, &payload.data);
@@ -372,6 +380,17 @@ impl Default for ClipboardWatcher {
     }
 }
 
+/// Outcome of attempting to read the local system clipboard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClipboardRead {
+    /// Read a supported clipboard item.
+    Ready(ClipboardPayload),
+    /// Clipboard opened cleanly, but contains no supported format.
+    Unsupported,
+    /// Clipboard could not be opened right now; retry on the next poll.
+    Busy,
+}
+
 impl ClipboardWatcher {
     /// Creates a watcher synced to the current system clipboard counter.
     #[must_use]
@@ -383,15 +402,22 @@ impl ClipboardWatcher {
 
     /// Polls the system clipboard and returns encoded bytes on local changes.
     pub fn poll_encoded(&mut self) -> Option<Vec<u8>> {
-        let seq = os_sequence_number();
+        self.poll_with(os_sequence_number(), os_read_clipboard)
+    }
+
+    /// Polls using an explicit sequence counter and reader callback.
+    pub fn poll_with(&mut self, seq: u64, read: impl FnOnce() -> ClipboardRead) -> Option<Vec<u8>> {
         if seq == self.tracker.last_seq {
             return None;
         }
-        let Some(payload) = os_read_clipboard() else {
-            self.tracker.last_seq = seq;
-            return None;
-        };
-        self.tracker.accept_local(seq, payload)
+        match read() {
+            ClipboardRead::Ready(payload) => self.tracker.accept_local(seq, payload),
+            ClipboardRead::Unsupported => {
+                self.tracker.last_seq = seq;
+                None
+            }
+            ClipboardRead::Busy => None,
+        }
     }
 
     /// Decodes and writes a remote clipboard payload to the system clipboard.
@@ -424,7 +450,7 @@ fn os_sequence_number() -> u64 {
     }
 }
 
-fn os_read_clipboard() -> Option<ClipboardPayload> {
+fn os_read_clipboard() -> ClipboardRead {
     #[cfg(target_os = "macos")]
     {
         macos::read_clipboard()
@@ -435,7 +461,7 @@ fn os_read_clipboard() -> Option<ClipboardPayload> {
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
-        None
+        ClipboardRead::Unsupported
     }
 }
 

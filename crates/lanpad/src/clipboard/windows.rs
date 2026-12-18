@@ -1,14 +1,24 @@
 use std::ffi::{CStr, c_void};
+use std::mem::DropGuard;
 use std::{iter, ptr, slice};
 
 use super::{
-    ClipboardFormat, ClipboardPayload, ClipboardSensitivity, cf_dib_to_png, lf_to_crlf,
-    normalize_to_lf, unwrap_windows_html_format, wrap_windows_html_format,
+    ClipboardFormat, ClipboardPayload, ClipboardRead, ClipboardSensitivity, cf_dib_to_png,
+    lf_to_crlf, normalize_to_lf, unwrap_windows_html_format, wrap_windows_html_format,
 };
 
 const CF_DIB: u32 = 8;
 const CF_UNICODETEXT: u32 = 13;
 const GMEM_MOVEABLE: u32 = 0x0002;
+const STATIC_CLASS: &[u16] = &[
+    u16::from(b'S'),
+    u16::from(b'T'),
+    u16::from(b'A'),
+    u16::from(b'T'),
+    u16::from(b'I'),
+    u16::from(b'C'),
+    0,
+];
 
 #[expect(unsafe_code, reason = "Win32 user32 clipboard bindings")]
 #[link(name = "user32")]
@@ -21,6 +31,21 @@ unsafe extern "system" {
     fn GetClipboardData(format: u32) -> *mut c_void;
     fn SetClipboardData(format: u32, h_mem: *mut c_void) -> *mut c_void;
     fn RegisterClipboardFormatA(name: *const i8) -> u32;
+    fn CreateWindowExW(
+        ex_style: u32,
+        class_name: *const u16,
+        window_name: *const u16,
+        style: u32,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        parent: *mut c_void,
+        menu: *mut c_void,
+        instance: *mut c_void,
+        param: *mut c_void,
+    ) -> *mut c_void;
+    fn DestroyWindow(hwnd: *mut c_void) -> i32;
 }
 
 #[expect(unsafe_code, reason = "Win32 kernel32 global memory bindings")]
@@ -139,7 +164,7 @@ fn write_global_bytes(fmt: u32, bytes: &[u8]) -> bool {
     true
 }
 
-pub(super) fn read_clipboard() -> Option<ClipboardPayload> {
+pub(super) fn read_clipboard() -> ClipboardRead {
     let png_fmt = reg_format(c"PNG");
     let html_fmt = reg_format(c"HTML Format");
     let has_png = format_available(png_fmt);
@@ -147,13 +172,13 @@ pub(super) fn read_clipboard() -> Option<ClipboardPayload> {
     let has_text = format_available(CF_UNICODETEXT);
     let has_html = format_available(html_fmt);
     if !has_png && !has_dib && !has_text && !has_html {
-        return None;
+        return ClipboardRead::Unsupported;
     }
 
     #[expect(unsafe_code, reason = "Open Win32 clipboard for reading")]
     // Safety: Null associates the open clipboard with the current task.
     if unsafe { OpenClipboard(ptr::null_mut()) } == 0 {
-        return None;
+        return ClipboardRead::Busy;
     }
 
     let exclude_fmt = reg_format(c"ExcludeClipboardContentFromMonitorProcessing");
@@ -164,7 +189,7 @@ pub(super) fn read_clipboard() -> Option<ClipboardPayload> {
     };
 
     let result = if has_png && let Some(bytes) = read_global_bytes(png_fmt) {
-        Some(ClipboardPayload {
+        ClipboardRead::Ready(ClipboardPayload {
             format: ClipboardFormat::Png,
             data: bytes,
             sensitivity,
@@ -173,7 +198,7 @@ pub(super) fn read_clipboard() -> Option<ClipboardPayload> {
         && let Some(dib) = read_global_bytes(CF_DIB)
         && let Some(png_bytes) = cf_dib_to_png(&dib)
     {
-        Some(ClipboardPayload {
+        ClipboardRead::Ready(ClipboardPayload {
             format: ClipboardFormat::Png,
             data: png_bytes,
             sensitivity,
@@ -185,19 +210,19 @@ pub(super) fn read_clipboard() -> Option<ClipboardPayload> {
             .take_while(|&u| u != 0)
             .collect();
         let raw = String::from_utf16_lossy(&wide);
-        Some(ClipboardPayload {
+        ClipboardRead::Ready(ClipboardPayload {
             format: ClipboardFormat::Text,
             data: normalize_to_lf(&raw).into_bytes(),
             sensitivity,
         })
     } else if has_html && let Some(raw_html) = read_global_bytes(html_fmt) {
-        Some(ClipboardPayload {
+        ClipboardRead::Ready(ClipboardPayload {
             format: ClipboardFormat::Html,
             data: unwrap_windows_html_format(&raw_html).into_bytes(),
             sensitivity,
         })
     } else {
-        None
+        ClipboardRead::Unsupported
     };
 
     #[expect(unsafe_code, reason = "Close Win32 clipboard after reading")]
@@ -209,9 +234,45 @@ pub(super) fn read_clipboard() -> Option<ClipboardPayload> {
 }
 
 pub(super) fn write_clipboard(payload: &ClipboardPayload) -> bool {
-    #[expect(unsafe_code, reason = "Open Win32 clipboard for writing")]
-    // Safety: Null associates the open clipboard with the current task.
-    if unsafe { OpenClipboard(ptr::null_mut()) } == 0 {
+    let hwnd_message = ptr::without_provenance_mut::<c_void>(usize::MAX - 2);
+    #[expect(
+        unsafe_code,
+        reason = "Create message-only owner window for Win32 clipboard"
+    )]
+    // Safety: `STATIC_CLASS` is a zero-ended UTF-16 built-in class name.
+    let owner = unsafe {
+        CreateWindowExW(
+            0,
+            STATIC_CLASS.as_ptr(),
+            ptr::null(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            hwnd_message,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+        )
+    };
+    if owner.is_null() {
+        return false;
+    }
+    let _owner_guard = DropGuard::new(owner, |hwnd| {
+        #[expect(unsafe_code, reason = "Destroy temporary clipboard owner window")]
+        // Safety: `hwnd` was created on this thread by `CreateWindowExW`.
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+        }
+    });
+
+    #[expect(
+        unsafe_code,
+        reason = "Open Win32 clipboard with message-only owner window"
+    )]
+    // Safety: `owner` is a valid window handle created on this thread.
+    if unsafe { OpenClipboard(owner) } == 0 {
         return false;
     }
     #[expect(unsafe_code, reason = "Clear Win32 clipboard before setting formats")]

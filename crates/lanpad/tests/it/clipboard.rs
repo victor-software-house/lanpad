@@ -1,7 +1,8 @@
 use lanpad::clipboard::{
-    ClipboardFormat, ClipboardPayload, ClipboardSensitivity, ClipboardTracker, ClipboardWatcher,
-    MAX_CLIPBOARD_BYTES, cf_dib_to_png, decode_payload, encode_payload, lf_to_crlf,
-    normalize_to_lf, payload_fingerprint, unwrap_windows_html_format, wrap_windows_html_format,
+    ClipboardFormat, ClipboardPayload, ClipboardRead, ClipboardSensitivity, ClipboardTracker,
+    ClipboardWatcher, MAX_CLIPBOARD_BYTES, cf_dib_to_png, decode_payload, encode_payload,
+    lf_to_crlf, normalize_to_lf, payload_fingerprint, unwrap_windows_html_format,
+    wrap_windows_html_format,
 };
 
 fn build_test_dib(width: i32, height: i32, bit_count: u16, compression: u32) -> Vec<u8> {
@@ -114,6 +115,16 @@ fn cf_dib_to_png_encodes_valid_png_chunks_and_rejects_invalid_headers() {
     let dib32_top_down = build_test_dib(3, -2, 32, 3);
     assert!(cf_dib_to_png(&dib32_top_down).is_some());
 
+    let mut dib32_bi_rgb_zero_alpha = build_test_dib(1, 1, 32, 0);
+    let last_idx = dib32_bi_rgb_zero_alpha.len() - 1;
+    dib32_bi_rgb_zero_alpha[last_idx] = 0;
+    let png_opaque = cf_dib_to_png(&dib32_bi_rgb_zero_alpha);
+    assert!(png_opaque.is_some());
+    if let Some(bytes) = png_opaque {
+        // First pixel alpha byte sits at offset 49 + 3 in the image chunk.
+        assert_eq!(bytes[49 + 3], 255);
+    }
+
     assert_eq!(cf_dib_to_png(&[0_u8; 10]), None);
     assert_eq!(cf_dib_to_png(&build_test_dib(0, 2, 24, 0)), None);
     assert_eq!(cf_dib_to_png(&build_test_dib(2, 2, 16, 0)), None);
@@ -148,7 +159,7 @@ fn tracker_and_watcher_deduplicate_and_suppress_echoes() {
 
     let oversized = ClipboardPayload {
         format: ClipboardFormat::Png,
-        data: vec![0_u8; MAX_CLIPBOARD_BYTES + 1],
+        data: vec![0_u8; MAX_CLIPBOARD_BYTES - 5],
         sensitivity: ClipboardSensitivity::Normal,
     };
     assert_eq!(tracker.accept_local(12, oversized.clone()), None);
@@ -157,6 +168,17 @@ fn tracker_and_watcher_deduplicate_and_suppress_echoes() {
     let mut watcher = ClipboardWatcher::default();
     assert!(format!("{watcher:?}").contains("ClipboardWatcher"));
     assert_eq!(watcher.poll_encoded(), None);
+    assert_eq!(watcher.poll_with(1, || ClipboardRead::Busy), None);
+    let retried = watcher.poll_with(1, || {
+        ClipboardRead::Ready(ClipboardPayload {
+            format: ClipboardFormat::Text,
+            data: b"retry-ok".to_vec(),
+            sensitivity: ClipboardSensitivity::Normal,
+        })
+    });
+    assert!(retried.is_some());
+    assert_eq!(watcher.poll_with(2, || ClipboardRead::Unsupported), None);
+    assert_eq!(watcher.poll_with(2, || ClipboardRead::Busy), None);
     watcher.apply_encoded(b"bad");
     if let Some(raw) = encoded {
         watcher.apply_encoded(&raw);

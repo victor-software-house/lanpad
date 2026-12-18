@@ -131,7 +131,7 @@ async fn drive_receiver(
                 injector.apply_clipboard(&bytes);
             }
             _ = clip_tick.tick() => {
-                spawn_clipboard_send(contacts, injector.poll_clipboard(), &mut bulk_sends);
+                spawn_clipboard_send(contacts, || injector.poll_clipboard(), &mut bulk_sends);
             }
         }
     };

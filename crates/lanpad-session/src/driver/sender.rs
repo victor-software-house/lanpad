@@ -125,7 +125,7 @@ async fn run_sender_connected(
                     break Ok(SessionExit::Shutdown);
                 };
                 if matches!(input, CaptureInput::EdgeCrossed { edge_pos: _ }) {
-                    spawn_clipboard_send(contacts, cursor.poll_clipboard(), &mut bulk_sends);
+                    spawn_clipboard_send(contacts, || cursor.poll_clipboard(), &mut bulk_sends);
                 }
                 match handle_capture_input(
                     input,
@@ -164,7 +164,7 @@ async fn run_sender_connected(
                 cursor.apply_clipboard(&bytes);
             }
             _ = clip_tick.tick() => {
-                spawn_clipboard_send(contacts, cursor.poll_clipboard(), &mut bulk_sends);
+                spawn_clipboard_send(contacts, || cursor.poll_clipboard(), &mut bulk_sends);
             }
             () = &mut settle_timer_pin, if settle_deadline.is_some() => {
                 let now = Instant::now();

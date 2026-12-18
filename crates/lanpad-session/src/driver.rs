@@ -22,20 +22,17 @@ use crate::session::ContactChannel;
 
 pub(super) const CLIPBOARD_POLL_INTERVAL: Duration = Duration::from_millis(250);
 pub(super) const BULK_INBOX_CAPACITY: usize = 8;
-const MAX_OUTBOUND_BULK: usize = 4;
 
 pub(super) fn spawn_clipboard_send(
     contacts: &ContactChannel,
-    payload: Option<Vec<u8>>,
+    poll: impl FnOnce() -> Option<Vec<u8>>,
     bulk_sends: &mut JoinSet<()>,
 ) {
     while bulk_sends.try_join_next().is_some() {}
-    let Some(bytes) = payload else {
+    let Some(bytes) = poll() else {
         return;
     };
-    if bulk_sends.len() >= MAX_OUTBOUND_BULK {
-        return;
-    }
+    bulk_sends.abort_all();
     let ch = contacts.clone();
     bulk_sends.spawn(async move {
         if let Ok(sender) = ch.open_bulk_sender().await {
