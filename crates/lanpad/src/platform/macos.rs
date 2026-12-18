@@ -49,6 +49,7 @@ const EVENT_TAP_DISABLED_BY_USER: u32 = 0xffff_ffff;
 pub(super) struct TapState {
     pub(super) remote_focused: AtomicBool,
     pub(super) buttons: Mutex<Buttons>,
+    mouse_buttons_held: Mutex<Buttons>,
     pub(super) last_contacts: Mutex<Contacts>,
     pub(super) active_fingers: AtomicUsize,
     pub(super) last_touch_us: AtomicU64,
@@ -153,6 +154,7 @@ pub(super) fn run_sender(
     let state = Arc::new(TapState {
         remote_focused: AtomicBool::new(false),
         buttons: Mutex::new(Buttons::EMPTY),
+        mouse_buttons_held: Mutex::new(Buttons::EMPTY),
         last_contacts: Mutex::new(Contacts::new()),
         active_fingers: AtomicUsize::new(0),
         last_touch_us: AtomicU64::new(0),
@@ -338,17 +340,22 @@ fn clear_trackpad_state(state: &TapState) {
     if let Ok(mut guard) = state.buttons.lock() {
         *guard = Buttons::EMPTY;
     }
+    if let Ok(mut guard) = state.mouse_buttons_held.lock() {
+        *guard = Buttons::EMPTY;
+    }
     if let Ok(mut guard) = state.last_contacts.lock() {
         *guard = Contacts::new();
     }
 }
 
 fn is_trackpad_event(state: &TapState, raw_event: *const c_void, at_us: u64) -> bool {
-    if let Some(sender_id) = read_hid_sender_id(raw_event)
-        && let Some(ids) = state.trackpad_sender_ids.get()
-        && !ids.is_empty()
-    {
-        return ids.contains(&sender_id);
+    if let Some(sender_id) = read_hid_sender_id(raw_event) {
+        if let Some(ids) = state.trackpad_sender_ids.get()
+            && ids.contains(&sender_id)
+        {
+            return true;
+        }
+        return state.active_fingers.load(Ordering::Relaxed) > 0;
     }
     if state.active_fingers.load(Ordering::Relaxed) > 0 {
         return true;
@@ -379,11 +386,7 @@ fn forward_focused_event(state: &TapState, raw_kind: u32, raw_event: *const c_vo
                 3 => (MouseButton::Right, ButtonState::Pressed),
                 _ => (MouseButton::Right, ButtonState::Released),
             };
-            if is_trackpad_event(state, raw_event, at_us) {
-                update_trackpad_button(state, button, btn_state, at_us);
-            } else {
-                send_mouse_button(state, button, btn_state, at_us);
-            }
+            route_primary_button(state, raw_event, button, btn_state, at_us);
         }
         25 | 26 => {
             if let Some(button) = other_mouse_button(read_int(raw_event, FIELD_MOUSE_BUTTON)) {
@@ -430,6 +433,39 @@ fn forward_focused_event(state: &TapState, raw_kind: u32, raw_event: *const c_vo
             }
         }
         _ => {}
+    }
+}
+
+fn route_primary_button(
+    state: &TapState,
+    raw_event: *const c_void,
+    button: MouseButton,
+    btn_state: ButtonState,
+    at_us: u64,
+) {
+    match btn_state {
+        ButtonState::Pressed => {
+            if is_trackpad_event(state, raw_event, at_us) {
+                update_trackpad_button(state, button, btn_state, at_us);
+            } else {
+                if let Ok(mut guard) = state.mouse_buttons_held.lock() {
+                    guard.insert(button.mask());
+                }
+                send_mouse_button(state, button, btn_state, at_us);
+            }
+        }
+        ButtonState::Released => {
+            let was_mouse = state.mouse_buttons_held.lock().is_ok_and(|mut guard| {
+                let held = guard.contains(button.mask());
+                guard.remove(button.mask());
+                held
+            });
+            if was_mouse {
+                send_mouse_button(state, button, btn_state, at_us);
+            } else {
+                update_trackpad_button(state, button, btn_state, at_us);
+            }
+        }
     }
 }
 

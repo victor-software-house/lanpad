@@ -59,6 +59,8 @@ unsafe extern "C" {
 unsafe extern "C" {
     fn IORegistryEntryGetRegistryEntryID(entry: u32, entry_id: *mut u64) -> i32;
     fn IORegistryEntryGetParentEntry(entry: u32, plane: *const i8, parent: *mut u32) -> i32;
+    fn IORegistryEntryGetChildIterator(entry: u32, plane: *const i8, iterator: *mut u32) -> i32;
+    fn IOIteratorNext(iterator: u32) -> u32;
     fn IOObjectRelease(object: u32) -> i32;
 }
 
@@ -70,9 +72,10 @@ fn collect_device_sender_ids(dev: *mut c_void, out: &mut Vec<u64>) {
         return;
     }
     record_registry_id(svc, out);
+    record_child_registry_ids(svc, out);
     let mut cur = svc;
     let mut owned = false;
-    for _ in 0..3 {
+    for depth in 0..3 {
         let mut parent = 0_u32;
         #[expect(
             unsafe_code,
@@ -92,6 +95,9 @@ fn collect_device_sender_ids(dev: *mut c_void, out: &mut Vec<u64>) {
             return;
         }
         record_registry_id(parent, out);
+        if depth == 0 {
+            record_child_registry_ids(parent, out);
+        }
         cur = parent;
         owned = true;
     }
@@ -101,6 +107,39 @@ fn collect_device_sender_ids(dev: *mut c_void, out: &mut Vec<u64>) {
         unsafe {
             let _ = IOObjectRelease(cur);
         }
+    }
+}
+
+fn record_child_registry_ids(entry: u32, out: &mut Vec<u64>) {
+    let mut iter = 0_u32;
+    #[expect(
+        unsafe_code,
+        reason = "Iterate IOService child entries of trackpad node"
+    )]
+    // Safety: `entry` is a valid io_registry_entry_t and `"IOService"` is zero-terminated.
+    let status =
+        unsafe { IORegistryEntryGetChildIterator(entry, c"IOService".as_ptr(), &raw mut iter) };
+    if status != 0 || iter == 0 {
+        return;
+    }
+    loop {
+        #[expect(unsafe_code, reason = "Advance IOKit child iterator")]
+        // Safety: `iter` is a valid retained io_iterator_t.
+        let child = unsafe { IOIteratorNext(iter) };
+        if child == 0 {
+            break;
+        }
+        record_registry_id(child, out);
+        #[expect(unsafe_code, reason = "Release retained IOKit child entry")]
+        // Safety: `child` was returned by `IOIteratorNext`.
+        unsafe {
+            let _ = IOObjectRelease(child);
+        }
+    }
+    #[expect(unsafe_code, reason = "Release retained IOKit child iterator")]
+    // Safety: `iter` was returned by `IORegistryEntryGetChildIterator`.
+    unsafe {
+        let _ = IOObjectRelease(iter);
     }
 }
 
