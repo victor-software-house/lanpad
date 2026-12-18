@@ -1,5 +1,13 @@
 # Changelog
 
+## lanpad [0.0.5](https://github.com/victor-software-house/lanpad/compare/v0.0.4...v0.0.5) - 2026-12-18
+
+- Bump the protocol version to 2 for framed bulk streams.
+  Drop the fixed 4 MiB/s sleep cap on bulk streams so they use spare link speed while input stays first ([`b83a5d4`](https://github.com/victor-software-house/lanpad/commit/b83a5d48a93637b84d87eeb335cf612237c8e148)).
+
+  Pack bulk data with pure-Rust `LZ4` on a blocking thread for large payloads and skip small or packed inputs.
+  Speed up clipboard checksums with table `CRC32` and chunked Adler-32.
+
 ## lanpad [0.0.4](https://github.com/victor-software-house/lanpad/compare/v0.0.3...v0.0.4) - 2026-12-18
 
 - Stop Mac trackpad taps and clicks from firing twice on Windows.
