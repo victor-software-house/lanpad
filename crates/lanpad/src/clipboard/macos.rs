@@ -2,14 +2,16 @@ use std::collections::BTreeMap;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::mem::DropGuard;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::time::Duration;
 use std::{mem, ptr, slice};
 
-use super::engine::{ClipboardEngine, ClipboardProbe, DEFAULT_FETCH_TIMEOUT};
+use super::engine::{ClipboardEngine, ClipboardProbe};
 use super::protocol::{
     ClipboardFormat, ClipboardFormatSet, ClipboardOffer, ClipboardSensitivity, normalize_to_lf,
 };
 
 const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
+const MAIN_THREAD_FETCH_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[link(name = "System", kind = "framework")]
 #[expect(unsafe_code, reason = "Main dispatch queue binding for NSPasteboard")]
@@ -564,24 +566,23 @@ extern "C" fn provide_data_for_type(
         let Some((generation, Some(engine))) = ctx else {
             return;
         };
-        let Some(bytes) = engine.fetch_remote_format(generation, format, DEFAULT_FETCH_TIMEOUT)
+        let Some(bytes) = engine.fetch_remote_format(generation, format, MAIN_THREAD_FETCH_TIMEOUT)
         else {
             return;
         };
-        match format {
+        let wrote = match format {
             ClipboardFormat::Text => {
                 let text = String::from_utf8_lossy(&bytes);
                 let ns_str = nsstring_from_str(&text);
-                if !ns_str.is_null() {
-                    let _ = send_bool2(item, c"setString:forType:", ns_str, ns_type);
-                }
+                !ns_str.is_null() && send_bool2(item, c"setString:forType:", ns_str, ns_type)
             }
             ClipboardFormat::Html | ClipboardFormat::Rtf | ClipboardFormat::Image => {
                 let ns_data = nsdata_from_bytes(&bytes);
-                if !ns_data.is_null() {
-                    let _ = send_bool2(item, c"setData:forType:", ns_data, ns_type);
-                }
+                !ns_data.is_null() && send_bool2(item, c"setData:forType:", ns_data, ns_type)
             }
+        };
+        if wrote {
+            engine.record_promised_seq(generation, sequence_number());
         }
     });
 }

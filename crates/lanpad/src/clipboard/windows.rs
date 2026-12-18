@@ -53,6 +53,7 @@ struct Msg {
 #[link(name = "user32")]
 unsafe extern "system" {
     fn GetClipboardSequenceNumber() -> u32;
+    fn GetClipboardOwner() -> *mut c_void;
     fn OpenClipboard(hwnd_new_owner: *mut c_void) -> i32;
     fn CloseClipboard() -> i32;
     fn EmptyClipboard() -> i32;
@@ -238,7 +239,23 @@ fn promise_delayed_format(fmt: u32) {
     }
 }
 
+fn is_clipboard_owned_by_us() -> bool {
+    let Some(&raw_owner) = OWNER_HWND.get() else {
+        return false;
+    };
+    if raw_owner == 0 {
+        return false;
+    }
+    #[expect(unsafe_code, reason = "Check current Win32 clipboard owner window")]
+    // Safety: Takes no arguments.
+    let current = unsafe { GetClipboardOwner() };
+    !current.is_null() && current.expose_provenance() == raw_owner
+}
+
 pub(super) fn probe_clipboard() -> ClipboardProbe {
+    if is_clipboard_owned_by_us() {
+        return ClipboardProbe::Busy;
+    }
     let mut formats = ClipboardFormatSet::EMPTY;
     if format_available(CF_UNICODETEXT) {
         formats.insert(ClipboardFormat::Text);
@@ -398,25 +415,30 @@ fn handle_render_format(fmt: u32) {
         return;
     };
 
-    if fmt == CF_UNICODETEXT {
+    let wrote = if fmt == CF_UNICODETEXT {
         let text = lf_to_crlf(&String::from_utf8_lossy(&bytes));
         let mut wide = Vec::with_capacity(text.len().saturating_mul(2).saturating_add(2));
         for unit in text.encode_utf16().chain(iter::once(0_u16)) {
             wide.extend_from_slice(&unit.to_ne_bytes());
         }
-        let _ = write_global_bytes(CF_UNICODETEXT, &wide);
+        write_global_bytes(CF_UNICODETEXT, &wide)
     } else if fmt == html_id {
         let text = String::from_utf8_lossy(&bytes);
         let wrapped = wrap_windows_html_format(&text);
-        let _ = write_global_bytes(html_id, &wrapped);
+        write_global_bytes(html_id, &wrapped)
     } else if fmt == rtf_id {
-        let _ = write_global_bytes(rtf_id, &bytes);
+        write_global_bytes(rtf_id, &bytes)
     } else if fmt == png_id {
-        let _ = write_global_bytes(png_id, &bytes);
+        write_global_bytes(png_id, &bytes)
     } else if fmt == CF_DIB
         && let Some(dib) = png_to_dib(&bytes)
     {
-        let _ = write_global_bytes(CF_DIB, &dib);
+        write_global_bytes(CF_DIB, &dib)
+    } else {
+        false
+    };
+    if wrote {
+        engine.record_promised_seq(generation, sequence_number());
     }
 }
 

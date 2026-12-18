@@ -1,5 +1,5 @@
 ---
-lanpad: patch
+lanpad: patch!
 ---
 
 Switch clipboard sync to fill-on-demand delayed rendering.

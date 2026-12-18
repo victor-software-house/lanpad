@@ -453,7 +453,7 @@ fn live_quic_delayed_clipboard_round_trip_serves_formats_on_demand() {
         }
     }
 
-    let (Ok(sender_id), Ok(receiver_id)) = (Identity::generate(), Identity::generate()) else {
+    let (Ok(sender_id), Ok(receiver_id)) = (Identity::ephemeral(), Identity::ephemeral()) else {
         return;
     };
     let port = UdpSocket::bind("127.0.0.1:0")
@@ -462,7 +462,7 @@ fn live_quic_delayed_clipboard_round_trip_serves_formats_on_demand() {
     let bind_addr = SocketAddr::from(([127, 0, 0, 1], port));
     let peer = Peer {
         addr: bind_addr,
-        public_key: receiver_id.public_key(),
+        key: receiver_id.public_key(),
     };
 
     let engine_mac = ClipboardEngine::new(1);

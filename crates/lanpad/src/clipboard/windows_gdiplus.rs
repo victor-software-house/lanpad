@@ -6,6 +6,7 @@ use std::{mem, ptr, slice};
 use super::protocol::{MAX_CLIPBOARD_BYTES, cf_dib_to_png};
 
 const GMEM_MOVEABLE: u32 = 0x0002;
+const STREAM_SEEK_CUR: u32 = 1;
 const PIXEL_FORMAT_32BPP_ARGB: i32 = 0x0026_200a;
 const IMAGE_LOCK_MODE_READ: u32 = 0x0001;
 
@@ -207,7 +208,38 @@ fn create_memory_stream(initial: Option<&[u8]>) -> Option<*mut c_void> {
     Some(stream)
 }
 
+fn stream_logical_len(stream: *mut c_void) -> Option<usize> {
+    if stream.is_null() {
+        return None;
+    }
+    #[expect(unsafe_code, reason = "Read IStream vtable pointer")]
+    // Safety: `stream` is a valid `IStream` interface pointer.
+    let vtable = unsafe { *stream.cast::<*const *const c_void>() };
+    if vtable.is_null() {
+        return None;
+    }
+    #[expect(unsafe_code, reason = "Read IStream::Seek slot from vtable")]
+    // Safety: Slot 5 is `IStream::Seek` on every Windows `IStream` vtable.
+    let seek_ptr = unsafe { *vtable.add(5) };
+    #[expect(unsafe_code, reason = "Cast IStream::Seek function pointer")]
+    // Safety: Matches `HRESULT (__stdcall *)(IStream *, i64, u32, *mut u64)`.
+    let seek_fn: unsafe extern "system" fn(*mut c_void, i64, u32, *mut u64) -> i32 =
+        unsafe { mem::transmute(seek_ptr) };
+    let mut pos: u64 = 0;
+    #[expect(unsafe_code, reason = "Query logical written length via IStream::Seek")]
+    // Safety: `stream` and `pos` out-pointer are valid.
+    let hr = unsafe { seek_fn(stream, 0, STREAM_SEEK_CUR, &raw mut pos) };
+    if hr != 0 {
+        return None;
+    }
+    usize::try_from(pos).ok()
+}
+
 fn read_stream_bytes(stream: *mut c_void) -> Option<Vec<u8>> {
+    let logical_len = stream_logical_len(stream)?;
+    if logical_len == 0 || logical_len > MAX_CLIPBOARD_BYTES {
+        return None;
+    }
     let mut h_global: *mut c_void = ptr::null_mut();
     #[expect(unsafe_code, reason = "Fetch backing HGLOBAL from COM IStream")]
     // Safety: `stream` is a valid `HGLOBAL`-backed `IStream`.
@@ -217,8 +249,8 @@ fn read_stream_bytes(stream: *mut c_void) -> Option<Vec<u8>> {
     }
     #[expect(unsafe_code, reason = "Query backing HGLOBAL byte length")]
     // Safety: `h_global` came from `GetHGlobalFromStream`.
-    let len = unsafe { GlobalSize(h_global) };
-    if len == 0 || len > MAX_CLIPBOARD_BYTES {
+    let alloc_len = unsafe { GlobalSize(h_global) };
+    if alloc_len < logical_len {
         return None;
     }
     #[expect(unsafe_code, reason = "Lock backing HGLOBAL to copy encoded bytes")]
@@ -227,9 +259,9 @@ fn read_stream_bytes(stream: *mut c_void) -> Option<Vec<u8>> {
     if raw.is_null() {
         return None;
     }
-    #[expect(unsafe_code, reason = "Copy encoded bytes from backing HGLOBAL")]
-    // Safety: `raw` is valid for `len` bytes while locked.
-    let out = unsafe { slice::from_raw_parts(raw, len) }.to_vec();
+    #[expect(unsafe_code, reason = "Copy exact written bytes from backing HGLOBAL")]
+    // Safety: `raw` is valid for `logical_len <= alloc_len` bytes while locked.
+    let out = unsafe { slice::from_raw_parts(raw, logical_len) }.to_vec();
     #[expect(unsafe_code, reason = "Unlock backing HGLOBAL")]
     // Safety: Matches `GlobalLock`.
     unsafe {
