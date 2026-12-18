@@ -1,12 +1,15 @@
 use std::fmt::{Debug, Formatter, Result as FmtResult};
 use std::sync::Arc;
+use std::time::Duration;
 
 use tokio::sync::{Semaphore, mpsc};
 use tokio::task::{JoinHandle, JoinSet};
+use tokio::time::timeout;
 
 use crate::session::ContactChannel;
 
 const DEFAULT_MAX_IN_FLIGHT_BULK: usize = 4;
+const BULK_READ_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Inbox that reads peer bulk streams in the background.
 ///
@@ -75,8 +78,9 @@ async fn run_bulk_accept_loop(channel: ContactChannel, tx: mpsc::Sender<Vec<u8>>
 
         let payload_tx = tx.clone();
         readers.spawn(async move {
-            let _permit = permit;
-            if let Ok(bytes) = bulk_rx.read_all().await {
+            let result = timeout(BULK_READ_TIMEOUT, bulk_rx.read_all()).await;
+            drop(permit);
+            if let Ok(Ok(bytes)) = result {
                 let _ = payload_tx.send(bytes).await;
             }
         });

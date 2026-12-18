@@ -409,10 +409,10 @@ async fn bulk_inbox_delivers_large_payload_across_concurrent_select_traffic() {
                 epoch: 1,
                 seq,
                 at_us: u64::from(seq),
-                key_events: 0,
+                sent_keys: 0,
                 contacts: Contacts::new(),
                 buttons: Buttons::EMPTY,
-                keys_held: KeySet::EMPTY,
+                keys_held: KeySet::new(),
             };
             let _ = c_contacts.send_frame(&frame);
             sleep(Duration::from_millis(2)).await;
