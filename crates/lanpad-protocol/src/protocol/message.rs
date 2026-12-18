@@ -3,7 +3,7 @@ use core::slice;
 use super::codec::CodecError;
 
 /// Current protocol version exchanged during setup.
-pub const PROTOCOL_VERSION: u16 = 1;
+pub const PROTOCOL_VERSION: u16 = 2;
 
 /// Maximum number of trackpad contacts carried in a single datagram frame.
 pub const MAX_CONTACTS: usize = 5;

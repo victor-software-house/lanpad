@@ -13,7 +13,7 @@ mod session;
 pub mod store;
 mod tls;
 
-pub use bulk::BulkInbox;
+pub use bulk::{BulkInbox, decode_bulk_frame, encode_bulk_frame};
 pub use config::{
     DEFAULT_BULK_CHUNK_BYTES, DEFAULT_BULK_RATE_BYTES_PER_SEC, DEFAULT_IDLE_TIMEOUT,
     DEFAULT_KEEPALIVE, DEFAULT_PORT, Peer, SessionConfig,

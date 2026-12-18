@@ -2,6 +2,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use quinn::congestion::BbrConfig;
 use quinn::{ConnectionId, ConnectionIdGenerator, EndpointConfig, TransportConfig, VarInt};
 
 use crate::error::SessionError;
@@ -16,8 +17,9 @@ pub const DEFAULT_KEEPALIVE: Duration = Duration::from_secs(5);
 /// Default idle timeout before treating a silent peer as disconnected.
 pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// Default byte-rate ceiling for background bulk transfers (4 MiB/s).
-pub const DEFAULT_BULK_RATE_BYTES_PER_SEC: usize = 4 * 1024 * 1024;
+/// Default byte-rate ceiling for background bulk transfers (`0` = unlimited,
+/// governed dynamically by transport congestion control and stream priority).
+pub const DEFAULT_BULK_RATE_BYTES_PER_SEC: usize = 0;
 
 /// Default chunk size for rate-paced bulk transfers (256 KiB).
 pub const DEFAULT_BULK_CHUNK_BYTES: usize = 256 * 1024;
@@ -42,7 +44,8 @@ pub struct SessionConfig {
     pub datagram_receive_buffer_size: usize,
     /// Small send buffer size so unsent frames drop early.
     pub datagram_send_buffer_size: usize,
-    /// Byte rate cap for clipboard and screenshot streams.
+    /// Optional byte rate cap for bulk streams (`0` disables artificial
+    /// pacing).
     pub bulk_rate_bytes_per_sec: usize,
     /// Chunk size per pacing wait.
     pub bulk_chunk_bytes: usize,
@@ -88,6 +91,7 @@ pub(crate) fn build_transport_config(
     settings: &SessionConfig,
 ) -> Result<Arc<TransportConfig>, SessionError> {
     let mut cfg = TransportConfig::default();
+    cfg.congestion_controller_factory(Arc::new(BbrConfig::default()));
     cfg.send_fairness(false);
     cfg.keep_alive_interval(settings.keep_alive_interval);
     if let Some(timeout) = settings.max_idle_timeout {

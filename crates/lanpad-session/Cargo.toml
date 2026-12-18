@@ -18,6 +18,7 @@ rustdoc-args = ["--cap-lints", "warn"]
 [dependencies]
 bytes.workspace = true
 lanpad-protocol.workspace = true
+lz4_flex.workspace = true
 quinn.workspace = true
 rcgen.workspace = true
 rustls.workspace = true
