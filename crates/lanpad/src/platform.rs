@@ -12,7 +12,7 @@ use std::fmt::{self, Display, Formatter};
 use std::net::SocketAddr;
 
 use lanpad_protocol::keymap::KeymapMode;
-use lanpad_protocol::protocol::{PadSize, Screen};
+use lanpad_protocol::protocol::{Buttons, PadSize, Screen};
 use lanpad_protocol::topology::Edge;
 use lanpad_session::driver::ShutdownHandle;
 use lanpad_session::{Identity, IdentityError, Peer, PublicKey, SessionError};
@@ -258,4 +258,92 @@ pub fn quote_windows_arg(arg: &str) -> String {
     }
     out.push('"');
     out
+}
+
+/// Clickpad physical button transition for a Windows Precision Touchpad frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClickpadButtonTransition {
+    /// Physical clickpad button state did not change in this frame.
+    None,
+    /// Physical clickpad button transitioned from released to pressed.
+    FirstButtonDown,
+    /// Physical clickpad button transitioned from pressed to released.
+    FirstButtonUp,
+}
+
+/// Tracks clickpad button and primary contact state across synthetic touchpad
+/// snapshots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ClickpadState {
+    button_down: bool,
+    primary_id: Option<u8>,
+}
+
+impl ClickpadState {
+    /// Creates an idle clickpad state with no pressed button or primary
+    /// contact.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            button_down: false,
+            primary_id: None,
+        }
+    }
+
+    /// Returns `true` when `buttons` indicates a pressed clickpad switch.
+    ///
+    /// On a MacBook clickpad, one-finger clicks report [`Buttons::LEFT`] and
+    /// two-finger clicks report [`Buttons::RIGHT`]; both correspond to the
+    /// single physical clickpad switch (`POINTER_FLAG_FIRSTBUTTON`) on Windows.
+    #[must_use]
+    pub const fn is_clickpad_pressed(buttons: Buttons) -> bool {
+        buttons.contains(Buttons::LEFT) || buttons.contains(Buttons::RIGHT)
+    }
+
+    /// Advances button and primary-contact state for a snapshot containing
+    /// `contact_ids` and `buttons`.
+    ///
+    /// Returns `(button_down, transition, primary_id)` where `primary_id` is
+    /// the contact that should carry `POINTER_FLAG_PRIMARY` for this frame
+    /// (retained for the outgoing `UP` frame when all contacts lift).
+    #[must_use]
+    pub fn update(
+        &mut self,
+        contact_ids: &[u8],
+        buttons: Buttons,
+    ) -> (bool, ClickpadButtonTransition, Option<u8>) {
+        let next_button = !contact_ids.is_empty() && Self::is_clickpad_pressed(buttons);
+        let transition = match (self.button_down, next_button) {
+            (false, true) => ClickpadButtonTransition::FirstButtonDown,
+            (true, false) => ClickpadButtonTransition::FirstButtonUp,
+            (false, false) | (true, true) => ClickpadButtonTransition::None,
+        };
+        self.button_down = next_button;
+
+        let frame_primary = if contact_ids.is_empty() {
+            self.primary_id.take()
+        } else {
+            let keep = self
+                .primary_id
+                .filter(|id| contact_ids.contains(id))
+                .or_else(|| contact_ids.first().copied());
+            self.primary_id = keep;
+            keep
+        };
+
+        (next_button, transition, frame_primary)
+    }
+
+    /// Resets all clickpad state, returning the button transition and primary
+    /// contact to attach to the release frame.
+    #[must_use]
+    pub fn release_all(&mut self) -> (ClickpadButtonTransition, Option<u8>) {
+        let transition = if self.button_down {
+            self.button_down = false;
+            ClickpadButtonTransition::FirstButtonUp
+        } else {
+            ClickpadButtonTransition::None
+        };
+        (transition, self.primary_id.take())
+    }
 }

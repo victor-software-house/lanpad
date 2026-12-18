@@ -47,13 +47,113 @@ type MtContactCallback = extern "C" fn(*mut c_void, *const MtTouch, i32, f64, i3
 #[expect(unsafe_code, reason = "Apple MultitouchSupport framework calls")]
 unsafe extern "C" {
     fn MTDeviceCreateList() -> *mut c_void;
+    fn MTDeviceGetService(device: *mut c_void) -> u32;
     fn MTRegisterContactFrameCallback(device: *mut c_void, callback: MtContactCallback);
     fn MTDeviceStart(device: *mut c_void, mode: i32);
     fn CFArrayGetCount(array: *const c_void) -> isize;
     fn CFArrayGetValueAtIndex(array: *const c_void, idx: isize) -> *const c_void;
 }
 
-pub(super) fn start_multitouch_devices() -> Result<(), PlatformError> {
+#[link(name = "IOKit", kind = "framework")]
+#[expect(unsafe_code, reason = "IOKit registry lookup for trackpad sender IDs")]
+unsafe extern "C" {
+    fn IORegistryEntryGetRegistryEntryID(entry: u32, entry_id: *mut u64) -> i32;
+    fn IORegistryEntryGetParentEntry(entry: u32, plane: *const i8, parent: *mut u32) -> i32;
+    fn IORegistryEntryGetChildIterator(entry: u32, plane: *const i8, iterator: *mut u32) -> i32;
+    fn IOIteratorNext(iterator: u32) -> u32;
+    fn IOObjectRelease(object: u32) -> i32;
+}
+
+fn collect_device_sender_ids(dev: *mut c_void, out: &mut Vec<u64>) {
+    #[expect(unsafe_code, reason = "Query IOKit service for multitouch device")]
+    // Safety: `dev` is a valid MTDeviceRef from `MTDeviceCreateList`.
+    let svc = unsafe { MTDeviceGetService(dev) };
+    if svc == 0 {
+        return;
+    }
+    record_registry_id(svc, out);
+    record_child_registry_ids(svc, out);
+    let mut cur = svc;
+    let mut owned = false;
+    for depth in 0..3 {
+        let mut parent = 0_u32;
+        #[expect(
+            unsafe_code,
+            reason = "Walk IOService parent chain for trackpad driver"
+        )]
+        // Safety: `cur` is a valid io_registry_entry_t and `"IOService"` is zero-terminated.
+        let status =
+            unsafe { IORegistryEntryGetParentEntry(cur, c"IOService".as_ptr(), &raw mut parent) };
+        if owned {
+            #[expect(unsafe_code, reason = "Release retained IOKit parent entry")]
+            // Safety: `cur` was returned by `IORegistryEntryGetParentEntry`.
+            unsafe {
+                let _ = IOObjectRelease(cur);
+            }
+        }
+        if status != 0 || parent == 0 {
+            return;
+        }
+        record_registry_id(parent, out);
+        if depth == 0 {
+            record_child_registry_ids(parent, out);
+        }
+        cur = parent;
+        owned = true;
+    }
+    if owned {
+        #[expect(unsafe_code, reason = "Release retained IOKit parent entry")]
+        // Safety: `cur` was returned by `IORegistryEntryGetParentEntry`.
+        unsafe {
+            let _ = IOObjectRelease(cur);
+        }
+    }
+}
+
+fn record_child_registry_ids(entry: u32, out: &mut Vec<u64>) {
+    let mut iter = 0_u32;
+    #[expect(
+        unsafe_code,
+        reason = "Iterate IOService child entries of trackpad node"
+    )]
+    // Safety: `entry` is a valid io_registry_entry_t and `"IOService"` is zero-terminated.
+    let status =
+        unsafe { IORegistryEntryGetChildIterator(entry, c"IOService".as_ptr(), &raw mut iter) };
+    if status != 0 || iter == 0 {
+        return;
+    }
+    loop {
+        #[expect(unsafe_code, reason = "Advance IOKit child iterator")]
+        // Safety: `iter` is a valid retained io_iterator_t.
+        let child = unsafe { IOIteratorNext(iter) };
+        if child == 0 {
+            break;
+        }
+        record_registry_id(child, out);
+        #[expect(unsafe_code, reason = "Release retained IOKit child entry")]
+        // Safety: `child` was returned by `IOIteratorNext`.
+        unsafe {
+            let _ = IOObjectRelease(child);
+        }
+    }
+    #[expect(unsafe_code, reason = "Release retained IOKit child iterator")]
+    // Safety: `iter` was returned by `IORegistryEntryGetChildIterator`.
+    unsafe {
+        let _ = IOObjectRelease(iter);
+    }
+}
+
+fn record_registry_id(entry: u32, out: &mut Vec<u64>) {
+    let mut id = 0_u64;
+    #[expect(unsafe_code, reason = "Read IOKit registry entry ID")]
+    // Safety: `entry` is a valid io_registry_entry_t.
+    let status = unsafe { IORegistryEntryGetRegistryEntryID(entry, &raw mut id) };
+    if status == 0 && id != 0 && !out.contains(&id) {
+        out.push(id);
+    }
+}
+
+pub(super) fn start_multitouch_devices() -> Result<Vec<u64>, PlatformError> {
     #[expect(unsafe_code, reason = "Enumerate Apple multitouch devices")]
     // Safety: Returns an array ref or null.
     let list = unsafe { MTDeviceCreateList() };
@@ -70,11 +170,13 @@ pub(super) fn start_multitouch_devices() -> Result<(), PlatformError> {
             "no multitouch trackpad devices found".to_owned(),
         ));
     }
+    let mut sender_ids = Vec::new();
     for i in 0..count {
         #[expect(unsafe_code, reason = "Borrow multitouch device handle from array")]
         // Safety: `i` is in `0..count`.
         let dev = unsafe { CFArrayGetValueAtIndex(list, i) }.cast_mut();
         if !dev.is_null() {
+            collect_device_sender_ids(dev, &mut sender_ids);
             #[expect(unsafe_code, reason = "Register multitouch contact callback")]
             // Safety: `dev` is valid and `mt_contact_callback` uses C calling convention.
             unsafe {
@@ -87,7 +189,7 @@ pub(super) fn start_multitouch_devices() -> Result<(), PlatformError> {
             }
         }
     }
-    Ok(())
+    Ok(sender_ids)
 }
 
 extern "C" fn mt_contact_callback(
@@ -133,10 +235,21 @@ extern "C" fn mt_contact_callback(
         }
     }
 
+    let at_us = u64::try_from(state.start_instant.elapsed().as_micros()).unwrap_or(u64::MAX);
     state.active_fingers.store(active_count, Ordering::Relaxed);
+    if active_count > 0 {
+        state.last_touch_us.store(at_us, Ordering::Relaxed);
+    }
+    if let Ok(mut guard) = state.last_contacts.lock() {
+        *guard = contacts;
+    }
+    if active_count == 0
+        && let Ok(mut guard) = state.buttons.lock()
+    {
+        *guard = Buttons::EMPTY;
+    }
     if state.remote_focused.load(Ordering::Relaxed) {
         let buttons = state.buttons.lock().map_or(Buttons::EMPTY, |g| *g);
-        let at_us = u64::try_from(state.start_instant.elapsed().as_micros()).unwrap_or(u64::MAX);
         let _ = state.tx.try_send(CaptureInput::Contacts {
             contacts,
             buttons,

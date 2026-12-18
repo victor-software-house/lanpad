@@ -5,12 +5,14 @@ use std::{mem, ptr};
 use lanpad_protocol::protocol::{Buttons, Contact, Contacts, MAX_CONTACTS};
 
 use super::ffi::{
-    CreateSynthFn, DestroySynthFn, InjectSynthFn, POINTER_FEEDBACK_NONE, POINTER_FLAG_CONFIDENCE,
-    POINTER_FLAG_DOWN, POINTER_FLAG_FIRSTBUTTON, POINTER_FLAG_INCONTACT, POINTER_FLAG_INRANGE,
-    POINTER_FLAG_UP, POINTER_FLAG_UPDATE, PT_TOUCHPAD, Point, PointerInputUnion, PointerRecord,
-    PointerTouchRecord, SDCO_PHYSICAL_SIZE, SyntheticDeviceParams, load_user32, query_qpc_freq,
-    query_qpc_now, resolve_proc,
+    CreateSynthFn, DestroySynthFn, InjectSynthFn, POINTER_CHANGE_FIRSTBUTTON_DOWN,
+    POINTER_CHANGE_FIRSTBUTTON_UP, POINTER_CHANGE_NONE, POINTER_FEEDBACK_NONE,
+    POINTER_FLAG_CONFIDENCE, POINTER_FLAG_DOWN, POINTER_FLAG_FIRSTBUTTON, POINTER_FLAG_INCONTACT,
+    POINTER_FLAG_INRANGE, POINTER_FLAG_PRIMARY, POINTER_FLAG_UP, POINTER_FLAG_UPDATE, PT_TOUCHPAD,
+    Point, PointerInputUnion, PointerRecord, PointerTouchRecord, SDCO_PHYSICAL_SIZE,
+    SyntheticDeviceParams, load_user32, query_qpc_freq, query_qpc_now, resolve_proc,
 };
+use crate::platform::{ClickpadButtonTransition, ClickpadState};
 
 pub(super) struct SyntheticTouchpad {
     handle: *mut c_void,
@@ -21,6 +23,7 @@ pub(super) struct SyntheticTouchpad {
     qpc_freq: u64,
     last_qpc: u64,
     active_contacts: BTreeMap<u8, (i32, i32)>,
+    clickpad: ClickpadState,
 }
 
 #[expect(
@@ -87,13 +90,24 @@ impl SyntheticTouchpad {
             qpc_freq: query_qpc_freq(),
             last_qpc: 0,
             active_contacts: BTreeMap::new(),
+            clickpad: ClickpadState::new(),
         })
     }
 
     pub(super) fn apply_snapshot(&mut self, contacts: &Contacts, buttons: Buttons) {
         let qpc = self.next_qpc();
-        let button_flag =
-            if buttons.contains(Buttons::LEFT) { POINTER_FLAG_FIRSTBUTTON } else { 0 };
+        let mut contact_ids = [0_u8; MAX_CONTACTS];
+        let id_count = contacts.len().min(MAX_CONTACTS);
+        for (dst, contact) in contact_ids[..id_count].iter_mut().zip(contacts.as_slice()) {
+            *dst = contact.id;
+        }
+        let (button_down, transition_kind, primary_id) =
+            self.clickpad.update(&contact_ids[..id_count], buttons);
+        let button_flag = if button_down { POINTER_FLAG_FIRSTBUTTON } else { 0 };
+        let button_change = transition_to_win32(transition_kind);
+        let active_change = if contacts.is_empty() { POINTER_CHANGE_NONE } else { button_change };
+        let stale_change = if contacts.is_empty() { button_change } else { POINTER_CHANGE_NONE };
+
         let mut records = Vec::with_capacity(contacts.len() + self.active_contacts.len());
         let mut seen = 0_u32;
 
@@ -106,12 +120,14 @@ impl SyntheticTouchpad {
             } else {
                 POINTER_FLAG_DOWN
             };
+            let primary_flag = if primary_id == Some(c.id) { POINTER_FLAG_PRIMARY } else { 0 };
             let flags = POINTER_FLAG_INRANGE
                 | POINTER_FLAG_INCONTACT
                 | POINTER_FLAG_CONFIDENCE
+                | primary_flag
                 | button_flag
                 | transition;
-            records.push(make_touch_record(c.id, hx, hy, flags, qpc));
+            records.push(make_touch_record(c.id, hx, hy, flags, active_change, qpc));
         }
 
         let stale: Vec<(u8, i32, i32)> = self
@@ -124,11 +140,17 @@ impl SyntheticTouchpad {
             .collect();
         for (id, hx, hy) in stale {
             self.active_contacts.remove(&id);
+            let primary_flag = if contacts.is_empty() && primary_id == Some(id) {
+                POINTER_FLAG_PRIMARY
+            } else {
+                0
+            };
             records.push(make_touch_record(
                 id,
                 hx,
                 hy,
-                POINTER_FLAG_UP | POINTER_FLAG_CONFIDENCE,
+                POINTER_FLAG_UP | POINTER_FLAG_CONFIDENCE | primary_flag,
+                stale_change,
                 qpc,
             ));
         }
@@ -137,15 +159,25 @@ impl SyntheticTouchpad {
     }
 
     pub(super) fn release_all(&mut self) {
+        let (transition_kind, primary_id) = self.clickpad.release_all();
         if self.active_contacts.is_empty() {
             return;
         }
         let qpc = self.next_qpc();
+        let button_change = transition_to_win32(transition_kind);
         let records: Vec<PointerInputUnion> = self
             .active_contacts
             .iter()
             .map(|(&id, &(hx, hy))| {
-                make_touch_record(id, hx, hy, POINTER_FLAG_UP | POINTER_FLAG_CONFIDENCE, qpc)
+                let primary_flag = if primary_id == Some(id) { POINTER_FLAG_PRIMARY } else { 0 };
+                make_touch_record(
+                    id,
+                    hx,
+                    hy,
+                    POINTER_FLAG_UP | POINTER_FLAG_CONFIDENCE | primary_flag,
+                    button_change,
+                    qpc,
+                )
             })
             .collect();
         self.active_contacts.clear();
@@ -181,12 +213,28 @@ impl SyntheticTouchpad {
     }
 }
 
-fn make_touch_record(id: u8, hx: i32, hy: i32, flags: u32, qpc: u64) -> PointerInputUnion {
+const fn transition_to_win32(transition: ClickpadButtonTransition) -> u32 {
+    match transition {
+        ClickpadButtonTransition::None => POINTER_CHANGE_NONE,
+        ClickpadButtonTransition::FirstButtonDown => POINTER_CHANGE_FIRSTBUTTON_DOWN,
+        ClickpadButtonTransition::FirstButtonUp => POINTER_CHANGE_FIRSTBUTTON_UP,
+    }
+}
+
+fn make_touch_record(
+    id: u8,
+    hx: i32,
+    hy: i32,
+    flags: u32,
+    button_change: u32,
+    qpc: u64,
+) -> PointerInputUnion {
     let mut ptr_rec = PointerRecord::default();
     ptr_rec.pointer_id = u32::from(id);
     ptr_rec.pointer_flags = flags;
     ptr_rec.pt_himetric_location = Point { x: hx, y: hy };
     ptr_rec.performance_count = qpc;
+    ptr_rec.button_change = button_change;
     PointerInputUnion {
         pointer_mode: PT_TOUCHPAD,
         _pad: 0,
