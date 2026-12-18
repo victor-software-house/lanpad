@@ -1,5 +1,5 @@
 ---
-lanpad: minor
+lanpad: patch
 ---
 
 Add bidirectional clipboard sync for text, markup, screenshots, and concealed secrets over rate-capped bulk streams.

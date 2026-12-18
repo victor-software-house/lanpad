@@ -9,7 +9,7 @@ lockfile = true
 # The platforms CI and contributors use, from the platforms answer. Without
 # it, mise install fills every tool up to the platforms any tool already
 # records, and rewrites the locks.
-lockfile_platforms = ["linux-x64", "macos-arm64"]
+lockfile_platforms = ["linux-x64", "macos-arm64", "windows-x64"]
 
 [settings.task]
 # Keep user-global tasks out of repository task listings.
@@ -36,7 +36,7 @@ rust = [
   # rustfmt's unstable options, and rustdoc as docs.rs builds it.
   { version = "nightly-2026-11-18", profile = "minimal", components = "rustfmt" },
 ]
-mr-boxington = "2.0.2-vsh.1"
+mr-boxington = "2.2.1-vsh.1"
 
 # The shared Rust tasks read their toolchains from here and name none.
 [env]

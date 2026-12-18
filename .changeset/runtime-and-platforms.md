@@ -1,5 +1,5 @@
 ---
-lanpad: minor
+lanpad: patch
 ---
 
 Add screen layout math, key maps, and peer allowlists.
