@@ -29,8 +29,12 @@ fn build_test_dib(width: i32, height: i32, bit_count: u16, compression: u32) -> 
         for col in 0..abs_w {
             let base = col * bpp;
             line[base] = u8::try_from((row * 30 + col * 10) % 256).unwrap_or(0);
-            line[base + 1] = 0x80;
-            line[base + 2] = 0xff;
+            if bpp >= 2 {
+                line[base + 1] = 0x80;
+            }
+            if bpp >= 3 {
+                line[base + 2] = 0xff;
+            }
             if bpp == 4 {
                 line[base + 3] = 0xfe;
             }

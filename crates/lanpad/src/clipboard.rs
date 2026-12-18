@@ -21,7 +21,7 @@ pub enum ClipboardFormat {
     Text,
     /// Hypertext fragment encoded as UTF-8.
     Html,
-    /// Lossless raster image bytes.
+    /// Image bytes encoded as `PNG`.
     Png,
 }
 
