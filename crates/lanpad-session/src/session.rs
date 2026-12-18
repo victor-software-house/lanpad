@@ -18,7 +18,8 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::{sleep, timeout};
 
 use crate::bulk::{
-    BULK_HEADER_LEN, BulkInbox, MAX_BULK_PAYLOAD_BYTES, decode_bulk_frame, encode_bulk_frame,
+    BULK_HEADER_LEN, BulkInbox, MAX_BULK_PAYLOAD_BYTES, decode_bulk_frame_async,
+    encode_bulk_frame_async,
 };
 use crate::config::{Peer, SessionConfig, build_endpoint_config, build_transport_config};
 use crate::error::SessionError;
@@ -613,7 +614,7 @@ impl BulkSender {
     /// Returns [`SessionError`] if `bytes` exceeds the maximum payload size or
     /// writing fails.
     pub async fn send_all(mut self, bytes: &[u8]) -> Result<(), SessionError> {
-        let frame = encode_bulk_frame(bytes)?;
+        let frame = encode_bulk_frame_async(bytes).await?;
         let step = self.chunk_bytes.max(1);
         let rate = u128::try_from(self.rate_bytes_per_sec).unwrap_or(u128::MAX);
         let started = Instant::now();
@@ -661,7 +662,7 @@ impl BulkReceiver {
     pub async fn read_all(mut self) -> Result<Vec<u8>, SessionError> {
         let max_wire = MAX_BULK_PAYLOAD_BYTES.saturating_add(BULK_HEADER_LEN);
         let raw = self.rx.read_to_end(max_wire).await?;
-        decode_bulk_frame(&raw)
+        decode_bulk_frame_async(raw).await
     }
 
     /// Reads and decodes all payload bytes up to the bulk cap, resetting
@@ -687,7 +688,7 @@ impl BulkReceiver {
                 )));
             };
             let Some(chunk) = chunk_res.map_err(ReadToEndError::Read)? else {
-                return decode_bulk_frame(&out);
+                return decode_bulk_frame_async(out).await;
             };
             let next_len = out.len().saturating_add(chunk.bytes.len());
             if next_len > max_wire {

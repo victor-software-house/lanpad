@@ -679,4 +679,94 @@ fn bulk_frame_compresses_patterned_data_and_skips_incompressible() {
         decode_bulk_frame(b"BADHDR00"),
         Err(SessionError::Io(_))
     ));
+
+    // Medium compressible data skips the probe and still packs.
+    let medium = vec![b'a'; 1_024];
+    let Ok(medium_frame) = encode_bulk_frame(&medium) else {
+        assert_eq!("encode medium failed", "");
+        return;
+    };
+    assert!(medium_frame.len() < medium.len() / 2);
+    assert_eq!(decode_bulk_frame(&medium_frame).ok(), Some(medium));
+
+    // Raw length mismatch, bad codec, and bad LZ4 data fail cleanly.
+    let raw_mismatch = [b'L', b'B', 0, 0, 0, 0, 0, 10, 1, 2];
+    assert!(matches!(
+        decode_bulk_frame(&raw_mismatch),
+        Err(SessionError::Io(_))
+    ));
+    let bad_codec = [b'L', b'B', 9, 0, 0, 0, 0, 2, 1, 2];
+    assert!(matches!(
+        decode_bulk_frame(&bad_codec),
+        Err(SessionError::Io(_))
+    ));
+    let bad_lz4 = [b'L', b'B', 1, 0, 0, 0, 0, 16, 0xff, 0xff];
+    assert!(matches!(
+        decode_bulk_frame(&bad_lz4),
+        Err(SessionError::Io(_))
+    ));
+}
+
+#[tokio::test]
+async fn bulk_large_and_paced_payloads_round_trip() {
+    let Ok(mac) = Identity::ephemeral() else {
+        assert_eq!("mac identity failed", "");
+        return;
+    };
+    let Ok(win) = Identity::ephemeral() else {
+        assert_eq!("win identity failed", "");
+        return;
+    };
+    let cfg = SessionConfig {
+        bulk_rate_bytes_per_sec: 512 * 1024,
+        bulk_chunk_bytes: 16 * 1024,
+        ..SessionConfig::default()
+    };
+    let Ok(mut server) = Server::bind(localhost_any(), &win, &[mac.public_key()], cfg) else {
+        assert_eq!("server bind failed", "");
+        return;
+    };
+    let Ok(addr) = server.local_addr() else {
+        assert_eq!("local_addr failed", "");
+        return;
+    };
+    let peer = Peer {
+        addr,
+        key: win.public_key(),
+    };
+    let (client_res, server_res) = tokio::join!(
+        timeout(
+            Duration::from_secs(5),
+            connect_with_config(&mac, &peer, cfg)
+        ),
+        timeout(Duration::from_secs(5), server.accept()),
+    );
+    let (Ok(Ok(client)), Ok(Ok(srv))) = (client_res, server_res) else {
+        assert_eq!("handshake failed", "");
+        return;
+    };
+
+    let client_parts = client.split();
+    let srv_parts = srv.split();
+    let large_raw = deterministic_incompressible(96 * 1024);
+    let expected = large_raw.clone();
+
+    let rx_task = tokio::spawn(async move {
+        let rx = srv_parts.contacts.accept_bulk().await?;
+        rx.read_all().await
+    });
+    let Ok(tx) = client_parts.contacts.open_bulk_sender().await else {
+        assert_eq!("open bulk sender failed", "");
+        return;
+    };
+    assert_eq!(
+        tx.send_all(&large_raw).await.err().map(|e| e.to_string()),
+        None
+    );
+    let got = timeout(Duration::from_secs(5), rx_task).await;
+    assert_eq!(
+        got.ok().and_then(Result::ok).and_then(Result::ok),
+        Some(expected)
+    );
+    server.close();
 }

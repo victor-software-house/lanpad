@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use lz4_flex::block::{compress as lz4_compress, decompress as lz4_decompress};
 use tokio::sync::{Semaphore, mpsc};
-use tokio::task::{JoinHandle, JoinSet};
+use tokio::task::{JoinHandle, JoinSet, spawn_blocking};
 
 use crate::error::SessionError;
 use crate::session::ContactChannel;
@@ -26,6 +26,7 @@ const CODEC_LZ4: u8 = 1;
 const MIN_COMPRESS_BYTES: usize = 256;
 const PROBE_THRESHOLD_BYTES: usize = 8_192;
 const PROBE_SAMPLE_BYTES: usize = 4_096;
+const SPAWN_BLOCKING_THRESHOLD: usize = 64 * 1024;
 
 /// Wraps `bytes` in a framed bulk payload, using LZ4 when it shrinks the data
 /// and falling back to raw bytes for small or already-compressed payloads.
@@ -69,6 +70,63 @@ pub fn encode_bulk_frame(bytes: &[u8]) -> Result<Vec<u8>, SessionError> {
 /// Returns [`SessionError::FrameTooLarge`] if the declared size exceeds 32 MiB
 /// or [`SessionError::Io`] if the header or compressed body is invalid.
 pub fn decode_bulk_frame(frame: &[u8]) -> Result<Vec<u8>, SessionError> {
+    decode_bulk_frame_owned(frame.to_vec())
+}
+
+pub(crate) fn decode_bulk_frame_owned(mut frame: Vec<u8>) -> Result<Vec<u8>, SessionError> {
+    let (codec, uncompressed_len) = parse_bulk_header(&frame)?;
+    match codec {
+        CODEC_RAW => {
+            if frame.len().saturating_sub(BULK_HEADER_LEN) != uncompressed_len {
+                return Err(invalid_data("raw bulk frame length mismatch"));
+            }
+            let _ = frame.drain(..BULK_HEADER_LEN);
+            Ok(frame)
+        }
+        CODEC_LZ4 => decode_lz4_body(&frame[BULK_HEADER_LEN..], uncompressed_len),
+        _ => Err(invalid_data("unsupported bulk frame codec")),
+    }
+}
+
+fn decode_lz4_body(body: &[u8], uncompressed_len: usize) -> Result<Vec<u8>, SessionError> {
+    lz4_decompress(body, uncompressed_len).map_err(|err| {
+        SessionError::Io(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("invalid lz4 bulk payload: {err}"),
+        ))
+    })
+}
+
+fn invalid_data(msg: &str) -> SessionError {
+    SessionError::Io(io::Error::new(io::ErrorKind::InvalidData, msg))
+}
+
+pub(crate) async fn encode_bulk_frame_async(bytes: &[u8]) -> Result<Vec<u8>, SessionError> {
+    if bytes.len() > MAX_BULK_PAYLOAD_BYTES {
+        return Err(SessionError::FrameTooLarge {
+            len: bytes.len(),
+            max: MAX_BULK_PAYLOAD_BYTES,
+        });
+    }
+    if bytes.len() < SPAWN_BLOCKING_THRESHOLD {
+        return encode_bulk_frame(bytes);
+    }
+    let owned = bytes.to_vec();
+    spawn_blocking(move || encode_bulk_frame(&owned))
+        .await
+        .map_err(|err| SessionError::Io(io::Error::other(err)))?
+}
+
+pub(crate) async fn decode_bulk_frame_async(frame: Vec<u8>) -> Result<Vec<u8>, SessionError> {
+    if frame.len() < SPAWN_BLOCKING_THRESHOLD {
+        return decode_bulk_frame_owned(frame);
+    }
+    spawn_blocking(move || decode_bulk_frame_owned(frame))
+        .await
+        .map_err(|err| SessionError::Io(io::Error::other(err)))?
+}
+
+fn parse_bulk_header(frame: &[u8]) -> Result<(u8, usize), SessionError> {
     if frame.len() < BULK_HEADER_LEN || frame[0..2] != BULK_MAGIC || frame[3] != 0 {
         return Err(SessionError::Io(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -89,28 +147,7 @@ pub fn decode_bulk_frame(frame: &[u8]) -> Result<Vec<u8>, SessionError> {
             max: MAX_BULK_PAYLOAD_BYTES,
         });
     }
-    let body = &frame[BULK_HEADER_LEN..];
-    match codec {
-        CODEC_RAW => {
-            if body.len() != uncompressed_len {
-                return Err(SessionError::Io(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "raw bulk frame length mismatch",
-                )));
-            }
-            Ok(body.to_vec())
-        }
-        CODEC_LZ4 => lz4_decompress(body, uncompressed_len).map_err(|err| {
-            SessionError::Io(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("invalid lz4 bulk payload: {err}"),
-            ))
-        }),
-        _ => Err(SessionError::Io(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "unsupported bulk frame codec",
-        ))),
-    }
+    Ok((codec, uncompressed_len))
 }
 
 fn should_attempt_lz4(bytes: &[u8]) -> bool {
