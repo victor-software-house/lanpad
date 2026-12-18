@@ -1,5 +1,4 @@
 use std::ffi::{OsStr, c_void};
-use std::mem::size_of;
 use std::os::windows::ffi::OsStrExt as _;
 use std::{iter, ptr};
 
