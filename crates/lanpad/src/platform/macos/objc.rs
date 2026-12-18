@@ -1,8 +1,18 @@
 use std::ffi::{CStr, c_void};
 use std::sync::Mutex;
-use std::{mem, ptr};
+use std::{mem, process, ptr};
 
 use super::ffi::{CgPoint, CgRect, CgSize};
+
+// `NSWindowStyleMaskTitled` so `canBecomeKeyWindow` stays true for cursor
+// hiding.
+const FOCUS_WINDOW_STYLE_MASK: usize = 1;
+// `CanJoinAllSpaces | Transient | IgnoresCycle | FullScreenAuxiliary` so
+// activating the 1x1 transparent focus window never triggers a macOS Space
+// switch.
+const FOCUS_WINDOW_COLLECTION_BEHAVIOR: usize = (1 << 0) | (1 << 3) | (1 << 6) | (1 << 8);
+// `NSStatusWindowLevel` keeps the transparent focus window on the active Space.
+const FOCUS_WINDOW_LEVEL: isize = 25;
 
 static PREV_APP: Mutex<usize> = Mutex::new(0);
 static FOCUS_WIN: Mutex<usize> = Mutex::new(0);
@@ -111,6 +121,32 @@ fn objc_send_f64(target: *mut c_void, sel_name: &CStr, val: f64) {
     }
 }
 
+fn objc_send_usize(target: *mut c_void, sel_name: &CStr, val: usize) {
+    let sel = objc_sel(sel_name);
+    let raw: unsafe extern "C" fn() = objc_msgSend;
+    #[expect(unsafe_code, reason = "Cast objc_msgSend to usize-arg function")]
+    // Safety: Matches NSUInteger ABI.
+    let f: unsafe extern "C" fn(*mut c_void, *mut c_void, usize) = unsafe { mem::transmute(raw) };
+    #[expect(unsafe_code, reason = "Invoke usize-arg selector")]
+    // Safety: Valid call.
+    unsafe {
+        f(target, sel, val);
+    }
+}
+
+fn objc_send_ret_i32(target: *mut c_void, sel_name: &CStr) -> i32 {
+    let sel = objc_sel(sel_name);
+    let raw: unsafe extern "C" fn() = objc_msgSend;
+    #[expect(unsafe_code, reason = "Cast objc_msgSend to i32-returning function")]
+    // Safety: Matches pid_t return ABI.
+    let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32 = unsafe { mem::transmute(raw) };
+    #[expect(unsafe_code, reason = "Invoke i32-returning selector")]
+    // Safety: Valid call.
+    unsafe {
+        f(target, sel)
+    }
+}
+
 pub(super) fn create_focus_window() {
     let cls = objc_class(c"NSWindow");
     if cls.is_null() {
@@ -141,10 +177,18 @@ pub(super) fn create_focus_window() {
     };
     #[expect(unsafe_code, reason = "Create 1x1 transparent window for cursor hide")]
     // Safety: Window pointer came from alloc.
-    let win = unsafe { init_fn(alloc, sel, rect, 1, 2, 0) };
+    let win = unsafe { init_fn(alloc, sel, rect, FOCUS_WINDOW_STYLE_MASK, 2, 0) };
     if win.is_null() {
         return;
     }
+    objc_send_usize(
+        win,
+        c"setCollectionBehavior:",
+        FOCUS_WINDOW_COLLECTION_BEHAVIOR,
+    );
+    objc_send_isize(win, c"setLevel:", FOCUS_WINDOW_LEVEL);
+    objc_send_u8(win, c"setHidesOnDeactivate:", 0);
+    objc_send_u8(win, c"setCanHide:", 0);
     objc_send_f64(win, c"setAlphaValue:", 0.01);
     objc_send_u8(win, c"setIgnoresMouseEvents:", 1);
     if let Ok(mut guard) = FOCUS_WIN.lock() {
@@ -177,6 +221,11 @@ pub(super) fn save_frontmost_app() {
     }
     let front = objc_send_ptr(ws, c"frontmostApplication");
     if front.is_null() {
+        return;
+    }
+    if i32::try_from(process::id())
+        .is_ok_and(|my_pid| objc_send_ret_i32(front, c"processIdentifier") == my_pid)
+    {
         return;
     }
     let retained = objc_send_ptr(front, c"retain");

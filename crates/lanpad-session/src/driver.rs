@@ -209,6 +209,10 @@ pub trait CursorControl: Send {
 
 /// Windows input playback and desktop switch hooks for the receiver loop.
 pub trait InputInjector: Send {
+    /// Configures receiver geometry from the peer's screen and trackpad sizes
+    /// received during session setup.
+    fn configure_peer(&mut self, _sender_screen: Screen, _sender_pad: PadSize) {}
+
     /// Rebinds input handles when Windows switches desktops, such as
     /// `Winlogon`.
     fn ensure_active_desktop(&mut self);

@@ -27,13 +27,14 @@ pub async fn run_receiver_session(
     let setup = session.recv_setup().await?;
     let Setup::Hello {
         version,
-        screen: _,
-        pad: _,
+        screen,
+        pad,
     } = setup;
     if version != PROTOCOL_VERSION {
         session.close();
         return Err(SessionError::InvalidConfig("unsupported protocol version"));
     }
+    injector.configure_peer(screen, pad);
 
     let SessionParts {
         contacts,

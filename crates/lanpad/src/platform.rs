@@ -12,11 +12,28 @@ use std::fmt::{self, Display, Formatter};
 use std::net::SocketAddr;
 
 use lanpad_protocol::keymap::KeymapMode;
+use lanpad_protocol::protocol::{PadSize, Screen};
 use lanpad_protocol::topology::Edge;
 use lanpad_session::driver::ShutdownHandle;
 use lanpad_session::{Identity, IdentityError, Peer, PublicKey, SessionError};
 
 use crate::cli::ServiceAction;
+
+/// Environment variable overriding automatic synthetic touchpad scaling on
+/// Windows (`1.0` disables scaling; valid range `0.25..=4.0`).
+pub const TOUCHPAD_SCALE_ENV: &str = "LANPAD_TOUCHPAD_SCALE";
+
+/// Fallback synthetic touchpad width in himetric units (0.01 mm).
+pub const DEFAULT_TOUCHPAD_WIDTH_HIMETRIC: u32 = 13_000;
+
+/// Fallback synthetic touchpad height in himetric units (0.01 mm).
+pub const DEFAULT_TOUCHPAD_HEIGHT_HIMETRIC: u32 = 8_200;
+
+const MIN_TOUCHPAD_HIMETRIC: u32 = 1_000;
+const MAX_TOUCHPAD_HIMETRIC: u32 = 65_000;
+const MIN_TOUCHPAD_SCALE: f64 = 0.25;
+const MAX_TOUCHPAD_SCALE: f64 = 4.0;
+const MAX_AUTO_TOUCHPAD_SCALE: f64 = 2.5;
 
 /// Error from Mac capture, Windows injection, or Windows service steps.
 #[derive(Debug)]
@@ -127,6 +144,79 @@ pub fn run_service(action: ServiceAction, service_args: &[String]) -> Result<(),
             "windows service control is only supported on Windows",
         ))
     }
+}
+
+/// Parses a synthetic touchpad scale override in `0.25..=4.0`.
+#[must_use]
+pub fn parse_touchpad_scale(raw: &str) -> Option<f64> {
+    let val = raw.trim().parse::<f64>().ok()?;
+    (val.is_finite() && (MIN_TOUCHPAD_SCALE..=MAX_TOUCHPAD_SCALE).contains(&val)).then_some(val)
+}
+
+/// Computes Windows touchpad size in himetric units (0.01 mm).
+///
+/// With `scale_override` set to `None`, scales the pad by the screen size ratio
+/// clamped to `1.0..=2.5`.
+/// This keeps pointer travel smooth on large Windows screens without changing
+/// mouse settings.
+/// Pass `Some(1.0)` to turn off auto-scaling.
+#[must_use]
+pub fn scale_touchpad_himetric(
+    sender_pad: PadSize,
+    sender_screen: Screen,
+    receiver_screen: Screen,
+    scale_override: Option<f64>,
+) -> (u32, u32) {
+    let (base_w, base_h) = if sender_pad.width > 0 && sender_pad.height > 0 {
+        (
+            u32::from(sender_pad.width).saturating_mul(10),
+            u32::from(sender_pad.height).saturating_mul(10),
+        )
+    } else {
+        (
+            DEFAULT_TOUCHPAD_WIDTH_HIMETRIC,
+            DEFAULT_TOUCHPAD_HEIGHT_HIMETRIC,
+        )
+    };
+
+    let scale = match scale_override {
+        Some(val) if val.is_finite() => val.clamp(MIN_TOUCHPAD_SCALE, MAX_TOUCHPAD_SCALE),
+        Some(_) => 1.0,
+        None => auto_touchpad_scale(sender_screen, receiver_screen),
+    };
+
+    (
+        scale_dimension(base_w, scale),
+        scale_dimension(base_h, scale),
+    )
+}
+
+fn auto_touchpad_scale(sender_screen: Screen, receiver_screen: Screen) -> f64 {
+    if sender_screen.width == 0
+        || sender_screen.height == 0
+        || receiver_screen.width == 0
+        || receiver_screen.height == 0
+    {
+        return 1.0;
+    }
+    let sender_diag = f64::from(sender_screen.width).hypot(f64::from(sender_screen.height));
+    let receiver_diag = f64::from(receiver_screen.width).hypot(f64::from(receiver_screen.height));
+    (receiver_diag / sender_diag).clamp(1.0, MAX_AUTO_TOUCHPAD_SCALE)
+}
+
+fn scale_dimension(base: u32, scale: f64) -> u32 {
+    let scaled = (f64::from(base) * scale).round().clamp(
+        f64::from(MIN_TOUCHPAD_HIMETRIC),
+        f64::from(MAX_TOUCHPAD_HIMETRIC),
+    );
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "scaled is finite and clamped to [MIN_TOUCHPAD_HIMETRIC, MAX_TOUCHPAD_HIMETRIC]"
+    )]
+    let out = scaled as u32;
+    out
 }
 
 /// Quotes one argument using Windows `CommandLineToArgvW` rules.

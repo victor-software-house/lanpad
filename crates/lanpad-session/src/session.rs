@@ -17,6 +17,7 @@ use tokio::sync::mpsc;
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::{sleep, timeout};
 
+use crate::bulk::BulkInbox;
 use crate::config::{Peer, SessionConfig, build_endpoint_config, build_transport_config};
 use crate::error::SessionError;
 use crate::identity::{Identity, PublicKey};
@@ -495,6 +496,13 @@ impl ContactChannel {
     pub async fn accept_bulk(&self) -> Result<BulkReceiver, SessionError> {
         let rx = self.conn.accept_uni().await?;
         Ok(BulkReceiver { rx })
+    }
+
+    /// Spawns a cancel-safe [`BulkInbox`] receiving peer bulk streams in the
+    /// background with bounded concurrency.
+    #[must_use]
+    pub fn spawn_bulk_inbox(&self, capacity: usize) -> BulkInbox {
+        BulkInbox::spawn(self.clone(), capacity)
     }
 
     /// Closes the Quick UDP Internet Connections (QUIC) link immediately.
