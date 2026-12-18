@@ -5,7 +5,7 @@ use lanpad_protocol::protocol::{
     Buttons, ContactFrame, Contacts, KeyEvent, KeySet, ReturnRequest, StreamMessage,
 };
 use lanpad_session::{
-    Identity, Peer, Server, Session, SessionConfig, SessionError, accept, connect,
+    BulkInbox, Identity, Peer, Server, Session, SessionConfig, SessionError, accept, connect,
     connect_with_config,
 };
 use tokio::sync::oneshot;
@@ -440,10 +440,92 @@ async fn bulk_inbox_delivers_large_payload_across_concurrent_select_traffic() {
         "bulk payload timed out under select load"
     );
     assert_eq!(received.as_deref(), Some(expected.as_slice()));
+    assert_eq!(inbox.dropped_count(), 0);
     assert!(bulk_task.await.is_ok_and(|ok| ok));
     let _ = dgram_task.await;
 
     inbox.close();
     assert_eq!(inbox.recv().await, None);
+    server.close();
+}
+
+#[tokio::test]
+async fn bulk_inbox_idle_timeout_counts_stalled_stream_and_recovers() {
+    let Ok(mac) = Identity::ephemeral() else {
+        assert_eq!("mac identity failed", "");
+        return;
+    };
+    let Ok(win) = Identity::ephemeral() else {
+        assert_eq!("win identity failed", "");
+        return;
+    };
+    let cfg = SessionConfig::default();
+    let Ok(mut server) = Server::bind(localhost_any(), &win, &[mac.public_key()], cfg) else {
+        assert_eq!("server bind failed", "");
+        return;
+    };
+    let Ok(addr) = server.local_addr() else {
+        assert_eq!("local_addr failed", "");
+        return;
+    };
+    let peer = Peer {
+        addr,
+        key: win.public_key(),
+    };
+    let (client_res, server_res) = tokio::join!(
+        timeout(
+            Duration::from_secs(5),
+            connect_with_config(&mac, &peer, cfg)
+        ),
+        timeout(Duration::from_secs(5), server.accept()),
+    );
+    let (Ok(Ok(client)), Ok(Ok(srv))) = (client_res, server_res) else {
+        assert_eq!("handshake failed", "");
+        return;
+    };
+
+    let client_parts = client.split();
+    let srv_parts = srv.split();
+    let mut inbox =
+        BulkInbox::spawn_with_idle_timeout(client_parts.contacts, 4, Duration::from_millis(80));
+
+    let Ok(stalled_sender) = srv_parts.contacts.open_bulk_sender().await else {
+        assert_eq!("open stalled bulk sender failed", "");
+        return;
+    };
+    let stall_task = tokio::spawn(async move {
+        let _keep_open = stalled_sender;
+        sleep(Duration::from_millis(300)).await;
+    });
+
+    let Ok(healthy_sender) = srv_parts.contacts.open_bulk_sender().await else {
+        assert_eq!("open healthy bulk sender failed", "");
+        return;
+    };
+    assert_eq!(
+        healthy_sender
+            .send_all(b"after-stall")
+            .await
+            .err()
+            .map(|e| e.to_string()),
+        None
+    );
+
+    let got = timeout(Duration::from_secs(3), inbox.recv()).await;
+    assert_eq!(
+        got.ok().flatten().as_deref(),
+        Some(b"after-stall".as_slice())
+    );
+
+    let _ = stall_task.await;
+    let deadline = timeout(Duration::from_secs(2), async {
+        while inbox.dropped_count() == 0 {
+            sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await;
+    assert_eq!(deadline.err().map(|e| e.to_string()), None);
+
+    inbox.close();
     server.close();
 }

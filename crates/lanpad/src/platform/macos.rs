@@ -25,6 +25,7 @@ use self::ffi::{
 };
 use self::multitouch::start_multitouch_devices;
 use super::PlatformError;
+use crate::clipboard::ClipboardWatcher;
 
 const FIELD_MOUSE_BUTTON: u32 = 3;
 const FIELD_KEYBOARD_KEYCODE: u32 = 9;
@@ -57,6 +58,7 @@ static GLOBAL_STATE: OnceLock<Arc<TapState>> = OnceLock::new();
 
 struct MacCursorControl {
     state: Arc<TapState>,
+    clipboard: ClipboardWatcher,
 }
 
 impl CursorControl for MacCursorControl {
@@ -117,6 +119,14 @@ impl CursorControl for MacCursorControl {
             height: 820,
         }
     }
+
+    fn poll_clipboard(&mut self) -> Option<Vec<u8>> {
+        self.clipboard.poll_encoded()
+    }
+
+    fn apply_clipboard(&mut self, payload: &[u8]) {
+        self.clipboard.apply_encoded(payload);
+    }
 }
 
 pub(super) fn run_sender(
@@ -171,7 +181,10 @@ pub(super) fn run_sender(
         })
         .map_err(|err| PlatformError::Os(format!("failed to spawn shutdown watcher: {err}")))?;
 
-    let mut cursor = MacCursorControl { state };
+    let mut cursor = MacCursorControl {
+        state,
+        clipboard: ClipboardWatcher::new(),
+    };
     let config = SenderConfig::new(peer, shared_edge, keymap);
     let sender_join = thread::Builder::new()
         .name("lanpad-sender".to_owned())

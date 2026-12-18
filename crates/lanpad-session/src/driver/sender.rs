@@ -8,9 +8,13 @@ use lanpad_protocol::protocol::{Buttons, KeyEvent, PROTOCOL_VERSION, Setup};
 use lanpad_protocol::topology::Edge;
 use tokio::runtime::Builder as RuntimeBuilder;
 use tokio::sync::mpsc::error::TryRecvError;
-use tokio::time::{Instant, sleep, sleep_until};
+use tokio::task::JoinSet;
+use tokio::time::{Instant, MissedTickBehavior, interval, sleep, sleep_until};
 
-use super::{CaptureInput, CaptureReceiver, CursorControl, SenderConfig, ShutdownSignal};
+use super::{
+    BULK_INBOX_CAPACITY, CLIPBOARD_POLL_INTERVAL, CaptureInput, CaptureReceiver, CursorControl,
+    SenderConfig, ShutdownSignal, spawn_clipboard_send,
+};
 use crate::error::SessionError;
 use crate::identity::Identity;
 use crate::session::{
@@ -102,20 +106,27 @@ async fn run_sender_connected(
     let mut last_buttons = Buttons::EMPTY;
     let mut settle_deadline: Option<Instant> = None;
     let settle_timer = pin!(sleep_until(Instant::now() + config.settle_repeat_window));
+    let mut bulk_inbox = contacts.spawn_bulk_inbox(BULK_INBOX_CAPACITY);
+    let mut bulk_sends = JoinSet::new();
+    let mut clip_tick = interval(CLIPBOARD_POLL_INTERVAL);
+    clip_tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
 
     let mut settle_timer_pin = settle_timer;
-    loop {
+    let exit_result = loop {
         if shutdown.is_triggered() {
-            return Ok(SessionExit::Shutdown);
+            break Ok(SessionExit::Shutdown);
         }
         tokio::select! {
             () = shutdown.wait() => {
-                return Ok(SessionExit::Shutdown);
+                break Ok(SessionExit::Shutdown);
             }
             maybe_input = capture.recv() => {
                 let Some(input) = maybe_input else {
-                    return Ok(SessionExit::Shutdown);
+                    break Ok(SessionExit::Shutdown);
                 };
+                if matches!(input, CaptureInput::EdgeCrossed { edge_pos: _ }) {
+                    spawn_clipboard_send(contacts, cursor.poll_clipboard(), &mut bulk_sends);
+                }
                 match handle_capture_input(
                     input,
                     focus,
@@ -124,27 +135,36 @@ async fn run_sender_connected(
                     contacts,
                     control_tx,
                     &mut last_buttons,
-                ).await? {
-                    InputOutcome::Continue { arm_settle: true } => {
+                ).await {
+                    Ok(InputOutcome::Continue { arm_settle: true }) => {
                         let now = Instant::now();
                         settle_deadline = Some(now + config.settle_repeat_window);
                         settle_timer_pin.as_mut().reset(now + config.settle_repeat_interval);
                     }
-                    InputOutcome::Continue { arm_settle: false } => {}
-                    InputOutcome::Exit(reason) => return Ok(reason),
+                    Ok(InputOutcome::Continue { arm_settle: false }) => {}
+                    Ok(InputOutcome::Exit(reason)) => break Ok(reason),
+                    Err(err) => break Err(err),
                 }
             }
             ret = control_rx.recv_return() => {
                 match ret {
                     Ok(request) => {
                         let effects = focus.on(FocusEvent::ReturnRequested { conn: conn_id, request });
-                        apply_effects(&effects, control_tx, contacts, cursor, config.shared_edge).await?;
+                        if let Err(err) = apply_effects(&effects, control_tx, contacts, cursor, config.shared_edge).await {
+                            break Err(err);
+                        }
                         if focus.focus() == FocusOwner::Mac {
                             settle_deadline = None;
                         }
                     }
-                    Err(_) => return Ok(SessionExit::Disconnected),
+                    Err(_) => break Ok(SessionExit::Disconnected),
                 }
+            }
+            Some(bytes) = bulk_inbox.recv() => {
+                cursor.apply_clipboard(&bytes);
+            }
+            _ = clip_tick.tick() => {
+                spawn_clipboard_send(contacts, cursor.poll_clipboard(), &mut bulk_sends);
             }
             () = &mut settle_timer_pin, if settle_deadline.is_some() => {
                 let now = Instant::now();
@@ -156,14 +176,19 @@ async fn run_sender_connected(
                         at_us,
                         buttons: last_buttons,
                     });
-                    apply_effects(&effects, control_tx, contacts, cursor, config.shared_edge).await?;
+                    if let Err(err) = apply_effects(&effects, control_tx, contacts, cursor, config.shared_edge).await {
+                        break Err(err);
+                    }
                     settle_timer_pin.as_mut().reset(now + config.settle_repeat_interval);
                 } else {
                     settle_deadline = None;
                 }
             }
         }
-    }
+    };
+    bulk_inbox.close();
+    bulk_sends.abort_all();
+    exit_result
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
