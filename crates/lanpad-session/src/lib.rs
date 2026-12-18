@@ -4,6 +4,7 @@
 //! Each peer checks the other key in Transport Layer Security (TLS 1.3).
 //! Input streams get top priority while bulk data stays capped.
 
+mod bulk;
 mod config;
 pub mod driver;
 mod error;
@@ -12,6 +13,7 @@ mod session;
 pub mod store;
 mod tls;
 
+pub use bulk::BulkInbox;
 pub use config::{
     DEFAULT_BULK_CHUNK_BYTES, DEFAULT_BULK_RATE_BYTES_PER_SEC, DEFAULT_IDLE_TIMEOUT,
     DEFAULT_KEEPALIVE, DEFAULT_PORT, Peer, SessionConfig,

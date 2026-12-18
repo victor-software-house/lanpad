@@ -9,7 +9,7 @@ use lanpad_session::{
     connect_with_config,
 };
 use tokio::sync::oneshot;
-use tokio::time::{sleep, timeout};
+use tokio::time::{interval, sleep, timeout};
 
 use crate::common::localhost_any;
 
@@ -345,4 +345,105 @@ async fn ipv6_peer_unreachable_returns_connect_or_io_error() {
     };
     let res = timeout(Duration::from_millis(250), connect(&mac, &peer)).await;
     assert!(!matches!(res, Ok(Ok(_))));
+}
+
+#[tokio::test]
+async fn bulk_inbox_delivers_large_payload_across_concurrent_select_traffic() {
+    let Ok(mac) = Identity::ephemeral() else {
+        assert_eq!("mac identity failed", "");
+        return;
+    };
+    let Ok(win) = Identity::ephemeral() else {
+        assert_eq!("win identity failed", "");
+        return;
+    };
+    let cfg = SessionConfig {
+        bulk_rate_bytes_per_sec: 4 * 1024 * 1024,
+        ..SessionConfig::default()
+    };
+    let Ok(mut server) = Server::bind(localhost_any(), &win, &[mac.public_key()], cfg) else {
+        assert_eq!("server bind failed", "");
+        return;
+    };
+    let Ok(addr) = server.local_addr() else {
+        assert_eq!("local_addr failed", "");
+        return;
+    };
+    let peer = Peer {
+        addr,
+        key: win.public_key(),
+    };
+    let (client_res, server_res) = tokio::join!(
+        timeout(
+            Duration::from_secs(5),
+            connect_with_config(&mac, &peer, cfg)
+        ),
+        timeout(Duration::from_secs(5), server.accept()),
+    );
+    let (Ok(Ok(client)), Ok(Ok(srv))) = (client_res, server_res) else {
+        assert_eq!("handshake failed", "");
+        return;
+    };
+
+    let client_parts = client.split();
+    let srv_parts = srv.split();
+    let mut inbox = client_parts.contacts.spawn_bulk_inbox(4);
+    assert!(format!("{inbox:?}").contains("BulkInbox"));
+
+    let expected: Vec<u8> = (0..512 * 1024_usize)
+        .map(|i| u8::try_from(i % 251).unwrap_or(0))
+        .collect();
+    let payload_to_send = expected.clone();
+    let srv_contacts = srv_parts.contacts;
+    let bulk_task = tokio::spawn(async move {
+        let Ok(sender) = srv_contacts.open_bulk_sender().await else {
+            return false;
+        };
+        sender.send_all(&payload_to_send).await.is_ok()
+    });
+
+    let c_contacts = client_parts.contacts;
+    let dgram_task = tokio::spawn(async move {
+        for seq in 1..=60_u32 {
+            let frame = ContactFrame {
+                epoch: 1,
+                seq,
+                at_us: u64::from(seq),
+                key_events: 0,
+                contacts: Contacts::new(),
+                buttons: Buttons::EMPTY,
+                keys_held: KeySet::EMPTY,
+            };
+            let _ = c_contacts.send_frame(&frame);
+            sleep(Duration::from_millis(2)).await;
+        }
+    });
+
+    let mut received: Option<Vec<u8>> = None;
+    let mut ticks = interval(Duration::from_millis(1));
+    let deadline = timeout(Duration::from_secs(10), async {
+        loop {
+            tokio::select! {
+                _ = ticks.tick() => {}
+                item = inbox.recv() => {
+                    received = item;
+                    break;
+                }
+            }
+        }
+    })
+    .await;
+
+    assert_eq!(
+        deadline.err().map(|e| e.to_string()),
+        None,
+        "bulk payload timed out under select load"
+    );
+    assert_eq!(received.as_deref(), Some(expected.as_slice()));
+    assert!(bulk_task.await.is_ok_and(|ok| ok));
+    let _ = dgram_task.await;
+
+    inbox.close();
+    assert_eq!(inbox.recv().await, None);
+    server.close();
 }

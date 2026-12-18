@@ -4,10 +4,10 @@ mod touchpad;
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
-use std::{mem, thread};
+use std::{env, mem, thread};
 
 use lanpad_protocol::focus::ReceiverEffects;
-use lanpad_protocol::protocol::{EdgePosition, MouseButton};
+use lanpad_protocol::protocol::{EdgePosition, MouseButton, PadSize, Screen};
 use lanpad_protocol::topology::{BarrierTrigger, Edge, EdgeBarrier, EdgeBarrierConfig};
 use lanpad_session::driver::{
     ButtonState, InputInjector, ReceiverConfig, ShutdownHandle, run_receiver_blocking,
@@ -22,7 +22,10 @@ use self::ffi::{
     set_cursor_pos, set_thread_desktop, wait_stop_event,
 };
 use self::touchpad::SyntheticTouchpad;
-use super::PlatformError;
+use super::{
+    DEFAULT_TOUCHPAD_HEIGHT_HIMETRIC, DEFAULT_TOUCHPAD_WIDTH_HIMETRIC, PlatformError,
+    TOUCHPAD_SCALE_ENV, parse_touchpad_scale, scale_touchpad_himetric,
+};
 
 const DESKTOP_POLL_INTERVAL: Duration = Duration::from_millis(250);
 
@@ -30,6 +33,8 @@ pub(super) struct WindowsInjector {
     active_desktop: String,
     touchpad: Option<SyntheticTouchpad>,
     touchpad_attempted: bool,
+    pad_himetric: (u32, u32),
+    touchpad_scale: Option<f64>,
     last_desktop_check: Option<Instant>,
     held_keys: BTreeSet<u16>,
     held_buttons: BTreeSet<u8>,
@@ -44,10 +49,18 @@ pub(super) struct WindowsInjector {
 impl WindowsInjector {
     pub(super) fn new(return_edge: Edge) -> Self {
         enable_per_monitor_dpi();
+        let touchpad_scale = env::var(TOUCHPAD_SCALE_ENV)
+            .ok()
+            .and_then(|raw| parse_touchpad_scale(&raw));
         let mut this = Self {
             active_desktop: String::new(),
             touchpad: None,
             touchpad_attempted: false,
+            pad_himetric: (
+                DEFAULT_TOUCHPAD_WIDTH_HIMETRIC,
+                DEFAULT_TOUCHPAD_HEIGHT_HIMETRIC,
+            ),
+            touchpad_scale,
             last_desktop_check: None,
             held_keys: BTreeSet::new(),
             held_buttons: BTreeSet::new(),
@@ -67,6 +80,32 @@ impl WindowsInjector {
 }
 
 impl InputInjector for WindowsInjector {
+    fn configure_peer(&mut self, sender_screen: Screen, sender_pad: PadSize) {
+        let bounds = primary_display_rect();
+        #[expect(
+            clippy::as_conversions,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "display bounds are non-negative screen pixels clamped to u16"
+        )]
+        let receiver_screen = Screen {
+            width: bounds.width.clamp(0.0, f64::from(u16::MAX)) as u16,
+            height: bounds.height.clamp(0.0, f64::from(u16::MAX)) as u16,
+        };
+        let next = scale_touchpad_himetric(
+            sender_pad,
+            sender_screen,
+            receiver_screen,
+            self.touchpad_scale,
+        );
+        if next != self.pad_himetric {
+            self.pad_himetric = next;
+            self.touchpad_attempted = false;
+            self.last_desktop_check = None;
+            self.ensure_active_desktop();
+        }
+    }
+
     fn ensure_active_desktop(&mut self) {
         if let Some(last) = self.last_desktop_check
             && last.elapsed() < DESKTOP_POLL_INTERVAL
@@ -88,7 +127,7 @@ impl InputInjector for WindowsInjector {
             let switched = set_thread_desktop(hdesk);
             if switched || !self.touchpad_attempted {
                 self.touchpad = None;
-                self.touchpad = SyntheticTouchpad::new(13_000, 8_200);
+                self.touchpad = SyntheticTouchpad::new(self.pad_himetric.0, self.pad_himetric.1);
                 self.touchpad_attempted = true;
                 self.active_desktop = name;
             }

@@ -70,6 +70,7 @@ impl CursorControl for RecordingCursor {
 
 #[derive(Debug, Default)]
 struct InjectorLog {
+    peer_geometry: Option<(Screen, PadSize)>,
     keys_down: Vec<u16>,
     keys_up: Vec<u16>,
     buttons: Vec<(MouseButton, bool)>,
@@ -88,6 +89,13 @@ struct RecordingInjector {
 }
 
 impl InputInjector for RecordingInjector {
+    fn configure_peer(&mut self, sender_screen: Screen, sender_pad: PadSize) {
+        if let Ok(mut guard) = self.log.lock() {
+            guard.peer_geometry = Some((sender_screen, sender_pad));
+        }
+        self.notify.notify_waiters();
+    }
+
     fn ensure_active_desktop(&mut self) {}
 
     fn apply(&mut self, effects: &ReceiverEffects) {
@@ -231,6 +239,20 @@ async fn verify_received_and_return(
     );
 
     if let Ok(mut guard) = injector_log.lock() {
+        assert_eq!(
+            guard.peer_geometry,
+            Some((
+                Screen {
+                    width: 1512,
+                    height: 982,
+                },
+                PadSize {
+                    width: 1300,
+                    height: 820,
+                },
+            )),
+            "expected peer screen and pad dimensions"
+        );
         assert_eq!(guard.warps, vec![(Edge::Bottom, 32_768)], "expected warp");
         assert_eq!(
             guard.buttons,

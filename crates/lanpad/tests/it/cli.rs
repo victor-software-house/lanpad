@@ -8,7 +8,11 @@ use lanpad::cli::{
     default_data_dir, default_plist_path, help_text, parse_args,
 };
 use lanpad::keymap::KeymapMode;
-use lanpad::platform::quote_windows_arg;
+use lanpad::platform::{
+    DEFAULT_TOUCHPAD_HEIGHT_HIMETRIC, DEFAULT_TOUCHPAD_WIDTH_HIMETRIC, TOUCHPAD_SCALE_ENV,
+    parse_touchpad_scale, quote_windows_arg, scale_touchpad_himetric,
+};
+use lanpad::protocol::{PadSize, Screen};
 use lanpad::session::{PeerEntry, PeerStore, PublicKey};
 use lanpad::topology::Edge;
 
@@ -348,4 +352,93 @@ fn binary_exercises_send_recv_service_and_windows_quoting() {
     if let Err(err) = SocketAddr::from_str("bad") {
         assert_ne!(CliError::from(err).to_string(), "");
     }
+}
+
+#[test]
+fn scales_touchpad_himetric_for_high_dpi_and_overrides() {
+    assert_eq!(TOUCHPAD_SCALE_ENV, "LANPAD_TOUCHPAD_SCALE");
+    assert_eq!(parse_touchpad_scale("1.5"), Some(1.5));
+    assert_eq!(parse_touchpad_scale(" 1.0 "), Some(1.0));
+    assert_eq!(parse_touchpad_scale("0.25"), Some(0.25));
+    assert_eq!(parse_touchpad_scale("4.0"), Some(4.0));
+    assert_eq!(parse_touchpad_scale("0.2"), None);
+    assert_eq!(parse_touchpad_scale("4.5"), None);
+    assert_eq!(parse_touchpad_scale("0"), None);
+    assert_eq!(parse_touchpad_scale("-1.0"), None);
+    assert_eq!(parse_touchpad_scale("NaN"), None);
+    assert_eq!(parse_touchpad_scale("inf"), None);
+    assert_eq!(parse_touchpad_scale("bad"), None);
+
+    let mac_pad = PadSize {
+        width: 1300,
+        height: 820,
+    };
+    let mac_screen = Screen {
+        width: 1728,
+        height: 1117,
+    };
+    let win_4k = Screen {
+        width: 3840,
+        height: 2160,
+    };
+    let win_1080p = Screen {
+        width: 1920,
+        height: 1080,
+    };
+    let win_720p = Screen {
+        width: 1280,
+        height: 720,
+    };
+
+    let (w4k, h4k) = scale_touchpad_himetric(mac_pad, mac_screen, win_4k, None);
+    assert_eq!((w4k, h4k), (27_836, 17_558));
+
+    let (w1080, h1080) = scale_touchpad_himetric(mac_pad, mac_screen, win_1080p, None);
+    assert_eq!((w1080, h1080), (13_918, 8_779));
+
+    let (w720, h720) = scale_touchpad_himetric(mac_pad, mac_screen, win_720p, None);
+    assert_eq!((w720, h720), (13_000, 8_200));
+
+    assert_eq!(
+        scale_touchpad_himetric(mac_pad, mac_screen, win_4k, Some(1.0)),
+        (13_000, 8_200)
+    );
+    assert_eq!(
+        scale_touchpad_himetric(mac_pad, mac_screen, win_4k, Some(f64::NAN)),
+        (13_000, 8_200)
+    );
+    assert_eq!(
+        scale_touchpad_himetric(mac_pad, mac_screen, win_4k, Some(10.0)),
+        (52_000, 32_800)
+    );
+    assert_eq!(
+        scale_touchpad_himetric(
+            PadSize {
+                width: 0,
+                height: 0,
+            },
+            Screen {
+                width: 0,
+                height: 0,
+            },
+            win_4k,
+            None,
+        ),
+        (
+            DEFAULT_TOUCHPAD_WIDTH_HIMETRIC,
+            DEFAULT_TOUCHPAD_HEIGHT_HIMETRIC,
+        )
+    );
+    assert_eq!(
+        scale_touchpad_himetric(
+            PadSize {
+                width: 30_000,
+                height: 10,
+            },
+            mac_screen,
+            win_4k,
+            Some(4.0),
+        ),
+        (65_000, 1_000)
+    );
 }
