@@ -217,7 +217,7 @@ dependencies = [
 
 [[package]]
 name = "lanpad"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "lanpad-protocol",
  "lanpad-session",
@@ -225,11 +225,11 @@ dependencies = [
 
 [[package]]
 name = "lanpad-protocol"
-version = "0.0.3"
+version = "0.0.4"
 
 [[package]]
 name = "lanpad-session"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "bytes",
  "lanpad-protocol",
