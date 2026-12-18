@@ -1,12 +1,13 @@
 use lanpad_protocol::focus::ReceiverState;
 use lanpad_protocol::protocol::{ConnectionId, PROTOCOL_VERSION, Setup, StreamMessage};
 use tokio::runtime::Builder as RuntimeBuilder;
+use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tokio::time::{Instant, MissedTickBehavior, interval};
 
 use super::{
-    BULK_INBOX_CAPACITY, CLIPBOARD_POLL_INTERVAL, InputInjector, ReceiverConfig, ShutdownSignal,
-    spawn_clipboard_send,
+    BULK_INBOX_CAPACITY, CLIPBOARD_OUTBOUND_CAPACITY, CLIPBOARD_POLL_INTERVAL, ClipboardTx,
+    InputInjector, ReceiverConfig, ShutdownSignal, spawn_bulk_send, spawn_clipboard_send,
 };
 use crate::error::SessionError;
 use crate::identity::{Identity, PublicKey};
@@ -88,6 +89,8 @@ async fn drive_receiver(
     let started = Instant::now();
     let mut bulk_inbox = contacts.spawn_bulk_inbox(BULK_INBOX_CAPACITY);
     let mut bulk_sends = JoinSet::new();
+    let (clip_tx, mut clip_rx) = mpsc::channel::<Vec<u8>>(CLIPBOARD_OUTBOUND_CAPACITY);
+    injector.attach_clipboard_tx(ClipboardTx::new(clip_tx));
     let mut clip_tick = interval(CLIPBOARD_POLL_INTERVAL);
     clip_tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
 
@@ -130,11 +133,15 @@ async fn drive_receiver(
             Some(bytes) = bulk_inbox.recv() => {
                 injector.apply_clipboard(&bytes);
             }
+            Some(bytes) = clip_rx.recv() => {
+                spawn_bulk_send(contacts, bytes, &mut bulk_sends);
+            }
             _ = clip_tick.tick() => {
                 spawn_clipboard_send(contacts, || injector.poll_clipboard(), &mut bulk_sends);
             }
         }
     };
+    injector.detach_clipboard_tx();
     bulk_inbox.close();
     bulk_sends.abort_all();
     exit_result

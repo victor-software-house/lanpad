@@ -7,13 +7,15 @@ use lanpad_protocol::keymap::{KeymapMode, translate_usage};
 use lanpad_protocol::protocol::{Buttons, KeyEvent, PROTOCOL_VERSION, Setup};
 use lanpad_protocol::topology::Edge;
 use tokio::runtime::Builder as RuntimeBuilder;
+use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TryRecvError;
 use tokio::task::JoinSet;
 use tokio::time::{Instant, MissedTickBehavior, interval, sleep, sleep_until};
 
 use super::{
-    BULK_INBOX_CAPACITY, CLIPBOARD_POLL_INTERVAL, CaptureInput, CaptureReceiver, CursorControl,
-    SenderConfig, ShutdownSignal, spawn_clipboard_send,
+    BULK_INBOX_CAPACITY, CLIPBOARD_OUTBOUND_CAPACITY, CLIPBOARD_POLL_INTERVAL, CaptureInput,
+    CaptureReceiver, ClipboardTx, CursorControl, SenderConfig, ShutdownSignal, spawn_bulk_send,
+    spawn_clipboard_send,
 };
 use crate::error::SessionError;
 use crate::identity::Identity;
@@ -108,6 +110,8 @@ async fn run_sender_connected(
     let settle_timer = pin!(sleep_until(Instant::now() + config.settle_repeat_window));
     let mut bulk_inbox = contacts.spawn_bulk_inbox(BULK_INBOX_CAPACITY);
     let mut bulk_sends = JoinSet::new();
+    let (clip_tx, mut clip_rx) = mpsc::channel::<Vec<u8>>(CLIPBOARD_OUTBOUND_CAPACITY);
+    cursor.attach_clipboard_tx(ClipboardTx::new(clip_tx));
     let mut clip_tick = interval(CLIPBOARD_POLL_INTERVAL);
     clip_tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
 
@@ -163,6 +167,9 @@ async fn run_sender_connected(
             Some(bytes) = bulk_inbox.recv() => {
                 cursor.apply_clipboard(&bytes);
             }
+            Some(bytes) = clip_rx.recv() => {
+                spawn_bulk_send(contacts, bytes, &mut bulk_sends);
+            }
             _ = clip_tick.tick() => {
                 spawn_clipboard_send(contacts, || cursor.poll_clipboard(), &mut bulk_sends);
             }
@@ -186,6 +193,7 @@ async fn run_sender_connected(
             }
         }
     };
+    cursor.detach_clipboard_tx();
     bulk_inbox.close();
     bulk_sends.abort_all();
     exit_result

@@ -10,7 +10,7 @@ use lanpad_protocol::focus::ReceiverEffects;
 use lanpad_protocol::protocol::{EdgePosition, MouseButton, PadSize, Screen};
 use lanpad_protocol::topology::{BarrierTrigger, Edge, EdgeBarrier, EdgeBarrierConfig};
 use lanpad_session::driver::{
-    ButtonState, InputInjector, ReceiverConfig, ShutdownHandle, run_receiver_blocking,
+    ButtonState, ClipboardTx, InputInjector, ReceiverConfig, ShutdownHandle, run_receiver_blocking,
     shutdown_channel,
 };
 use lanpad_session::{Identity, PublicKey};
@@ -266,6 +266,14 @@ impl InputInjector for WindowsInjector {
             BarrierTrigger::Cross { edge: _, edge_pos } => Some(edge_pos),
             BarrierTrigger::Stay => None,
         }
+    }
+
+    fn attach_clipboard_tx(&mut self, tx: ClipboardTx) {
+        self.clipboard.attach_tx(tx);
+    }
+
+    fn detach_clipboard_tx(&mut self) {
+        self.clipboard.detach_tx();
     }
 
     fn poll_clipboard(&mut self) -> Option<Vec<u8>> {
