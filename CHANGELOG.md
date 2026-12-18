@@ -1,5 +1,11 @@
 # Changelog
 
+## lanpad [0.0.4](https://github.com/victor-software-house/lanpad/compare/v0.0.3...v0.0.4) - 2026-12-18
+
+- Stop Mac trackpad taps and clicks from firing twice on Windows.
+  Route trackpad presses through the touch frame so click-and-drag works.
+  Send button change flags and two-finger presses to the Windows touch pad ([`964bb37`](https://github.com/victor-software-house/lanpad/commit/964bb37621c7a3202cdc933b64d3bb4e613d125d)).
+
 ## lanpad [0.0.3](https://github.com/victor-software-house/lanpad/compare/v0.0.2...v0.0.3) - 2026-12-18
 
 - Block Mac trackpad gestures while on Windows so the Mac side stays still.
