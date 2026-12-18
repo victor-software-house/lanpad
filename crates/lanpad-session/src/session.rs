@@ -17,14 +17,15 @@ use tokio::sync::mpsc;
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::{sleep, timeout};
 
-use crate::bulk::BulkInbox;
+use crate::bulk::{
+    BULK_HEADER_LEN, BulkInbox, MAX_BULK_PAYLOAD_BYTES, decode_bulk_frame, encode_bulk_frame,
+};
 use crate::config::{Peer, SessionConfig, build_endpoint_config, build_transport_config};
 use crate::error::SessionError;
 use crate::identity::{Identity, PublicKey};
 use crate::tls::{build_client_crypto, build_server_crypto};
 
 const MAX_CONTROL_FRAME_BYTES: usize = 64 * 1024;
-const MAX_BULK_PAYLOAD_BYTES: usize = 32 * 1024 * 1024;
 const HIGH_STREAM_PRIORITY: i32 = i32::MAX;
 const LOW_STREAM_PRIORITY: i32 = i32::MIN;
 const KEY_STREAM_READ_LIMIT: usize = MAX_CONTROL_FRAME_BYTES;
@@ -604,34 +605,31 @@ impl Debug for BulkSender {
 }
 
 impl BulkSender {
-    /// Writes `bytes` in chunks paced under the configured byte rate, then
-    /// finishes the stream.
+    /// Encodes and writes `bytes` in chunks (applying optional byte-rate pacing
+    /// when configured), then finishes the stream.
     ///
     /// # Errors
     ///
     /// Returns [`SessionError`] if `bytes` exceeds the maximum payload size or
     /// writing fails.
     pub async fn send_all(mut self, bytes: &[u8]) -> Result<(), SessionError> {
-        if bytes.len() > MAX_BULK_PAYLOAD_BYTES {
-            return Err(SessionError::FrameTooLarge {
-                len: bytes.len(),
-                max: MAX_BULK_PAYLOAD_BYTES,
-            });
-        }
+        let frame = encode_bulk_frame(bytes)?;
         let step = self.chunk_bytes.max(1);
         let rate = u128::try_from(self.rate_bytes_per_sec).unwrap_or(u128::MAX);
         let started = Instant::now();
         let mut sent_bytes: u128 = 0;
 
-        for chunk in bytes.chunks(step) {
+        for chunk in frame.chunks(step) {
             self.tx.write_all(chunk).await?;
-            sent_bytes = sent_bytes.saturating_add(u128::try_from(chunk.len()).unwrap_or(0));
-            if let Some(target_us) = sent_bytes.saturating_mul(1_000_000).checked_div(rate) {
-                let elapsed_us = started.elapsed().as_micros();
-                if target_us > elapsed_us {
-                    let wait_us =
-                        u64::try_from(target_us.saturating_sub(elapsed_us)).unwrap_or(u64::MAX);
-                    sleep(Duration::from_micros(wait_us)).await;
+            if rate > 0 {
+                sent_bytes = sent_bytes.saturating_add(u128::try_from(chunk.len()).unwrap_or(0));
+                if let Some(target_us) = sent_bytes.saturating_mul(1_000_000).checked_div(rate) {
+                    let elapsed_us = started.elapsed().as_micros();
+                    if target_us > elapsed_us {
+                        let wait_us =
+                            u64::try_from(target_us.saturating_sub(elapsed_us)).unwrap_or(u64::MAX);
+                        sleep(Duration::from_micros(wait_us)).await;
+                    }
                 }
             }
         }
@@ -653,28 +651,32 @@ impl Debug for BulkReceiver {
 }
 
 impl BulkReceiver {
-    /// Reads all payload bytes up to the bulk payload cap (32 MiB).
+    /// Reads and decodes all payload bytes up to the bulk payload cap (32 MiB).
     ///
     /// # Errors
     ///
-    /// Returns [`SessionError::ReadToEnd`] on stream error or oversized
-    /// payload.
+    /// Returns [`SessionError::ReadToEnd`] on stream error,
+    /// [`SessionError::FrameTooLarge`] over 32 MiB, or [`SessionError::Io`] on
+    /// invalid framing.
     pub async fn read_all(mut self) -> Result<Vec<u8>, SessionError> {
-        Ok(self.rx.read_to_end(MAX_BULK_PAYLOAD_BYTES).await?)
+        let max_wire = MAX_BULK_PAYLOAD_BYTES.saturating_add(BULK_HEADER_LEN);
+        let raw = self.rx.read_to_end(max_wire).await?;
+        decode_bulk_frame(&raw)
     }
 
-    /// Reads all payload bytes up to the bulk cap, resetting `idle_timeout` on
-    /// each chunk.
+    /// Reads and decodes all payload bytes up to the bulk cap, resetting
+    /// `idle_timeout` on each chunk.
     ///
     /// # Errors
     ///
-    /// Returns [`SessionError::Io`] on idle timeout,
+    /// Returns [`SessionError::Io`] on idle timeout or invalid framing,
     /// [`SessionError::FrameTooLarge`] over 32 MiB, or
     /// [`SessionError::ReadToEnd`] on stream failure.
     pub async fn read_all_with_idle_timeout(
         mut self,
         idle_timeout: Duration,
     ) -> Result<Vec<u8>, SessionError> {
+        let max_wire = MAX_BULK_PAYLOAD_BYTES.saturating_add(BULK_HEADER_LEN);
         let mut out = Vec::new();
         loop {
             let Ok(chunk_res) = timeout(idle_timeout, self.rx.read_chunk(64 * 1024, true)).await
@@ -685,10 +687,10 @@ impl BulkReceiver {
                 )));
             };
             let Some(chunk) = chunk_res.map_err(ReadToEndError::Read)? else {
-                return Ok(out);
+                return decode_bulk_frame(&out);
             };
             let next_len = out.len().saturating_add(chunk.bytes.len());
-            if next_len > MAX_BULK_PAYLOAD_BYTES {
+            if next_len > max_wire {
                 return Err(SessionError::FrameTooLarge {
                     len: next_len,
                     max: MAX_BULK_PAYLOAD_BYTES,

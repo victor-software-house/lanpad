@@ -303,22 +303,47 @@ fn append_png_chunk(out: &mut Vec<u8>, tag: [u8; 4], body: &[u8]) -> Option<()> 
 
 fn adler32(bytes: &[u8]) -> u32 {
     const MOD: u32 = 65_521;
+    const NMAX: usize = 5_552;
     let mut s1: u32 = 1;
     let mut s2: u32 = 0;
-    for &b in bytes {
-        s1 = (s1 + u32::from(b)) % MOD;
-        s2 = (s2 + s1) % MOD;
+    for chunk in bytes.chunks(NMAX) {
+        for &b in chunk {
+            s1 = s1.wrapping_add(u32::from(b));
+            s2 = s2.wrapping_add(s1);
+        }
+        s1 %= MOD;
+        s2 %= MOD;
     }
     (s2 << 16) | s1
 }
 
+const CRC32_TABLE: [u32; 256] = {
+    let mut table = [0_u32; 256];
+    let mut i = 0;
+    while i < 256 {
+        #[expect(
+            clippy::as_conversions,
+            clippy::cast_possible_truncation,
+            reason = "loop index i is strictly in 0..256"
+        )]
+        let mut c = i as u32;
+        let mut k = 0;
+        while k < 8 {
+            c = if (c & 1) != 0 { (c >> 1) ^ 0xedb8_8320 } else { c >> 1 };
+            k += 1;
+        }
+        table[i] = c;
+        i += 1;
+    }
+    table
+};
+
 fn crc32(tag: &[u8; 4], body: &[u8]) -> u32 {
     let mut crc: u32 = 0xffff_ffff;
     for &byte in tag.iter().chain(body.iter()) {
-        crc ^= u32::from(byte);
-        for _ in 0..8 {
-            crc = if (crc & 1) != 0 { (crc >> 1) ^ 0xedb8_8320 } else { crc >> 1 };
-        }
+        let low = (crc ^ u32::from(byte)) & 0xff;
+        let idx = usize::try_from(low).unwrap_or(0);
+        crc = CRC32_TABLE[idx] ^ (crc >> 8);
     }
     !crc
 }

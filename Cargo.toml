@@ -15,6 +15,11 @@ lanpad-protocol = { path = "crates/lanpad-protocol", version = "=0.0.4" }
 lanpad-session = { path = "crates/lanpad-session", version = "=0.0.4" }
 
 bytes = { version = "1.12.2", default-features = false, features = ["std"] }
+lz4_flex = { version = "0.14.2", default-features = false, features = [
+  "safe-encode",
+  "safe-decode",
+  "std"
+] }
 quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
 rcgen = { version = "0.14.12", default-features = false, features = ["crypto", "ring"] }
 rustls = { version = "0.23.49", default-features = false, features = ["ring", "std"] }

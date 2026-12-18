@@ -5,8 +5,8 @@ use lanpad_protocol::protocol::{
     Buttons, ContactFrame, Contacts, KeyEvent, KeySet, ReturnRequest, StreamMessage,
 };
 use lanpad_session::{
-    BulkInbox, Identity, Peer, Server, Session, SessionConfig, SessionError, accept, connect,
-    connect_with_config,
+    BulkInbox, DEFAULT_BULK_RATE_BYTES_PER_SEC, Identity, Peer, Server, Session, SessionConfig,
+    SessionError, accept, connect, connect_with_config, decode_bulk_frame, encode_bulk_frame,
 };
 use tokio::sync::oneshot;
 use tokio::time::{interval, sleep, timeout};
@@ -577,7 +577,7 @@ async fn aborted_bulk_sender_resets_stream_instead_of_delivering_partial_bytes()
         assert_eq!("open aborted bulk sender failed", "");
         return;
     };
-    let partial = vec![0x5a_u8; 8 * 1024];
+    let partial = deterministic_incompressible(8 * 1024);
     let abort_task = tokio::spawn(async move {
         let _ = aborted_sender.send_all(&partial).await;
     });
@@ -614,4 +614,69 @@ async fn aborted_bulk_sender_resets_stream_instead_of_delivering_partial_bytes()
 
     inbox.close();
     server.close();
+}
+
+fn deterministic_incompressible(len: usize) -> Vec<u8> {
+    let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut out = Vec::with_capacity(len);
+    for _ in 0..len {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        out.push(u8::try_from((state >> 56) & 0xff).unwrap_or(0));
+    }
+    out
+}
+
+#[test]
+fn bulk_frame_compresses_patterned_data_and_skips_incompressible() {
+    assert_eq!(DEFAULT_BULK_RATE_BYTES_PER_SEC, 0);
+
+    // Repeating data like a bitmap or text shrinks fast.
+    let mut patterned = Vec::with_capacity(256 * 1024);
+    for i in 0..(64 * 1024_u32) {
+        patterned.extend_from_slice(&[0x20, 0x24, 0x28, u8::try_from(i & 0x03).unwrap_or(0)]);
+    }
+    let Ok(packed) = encode_bulk_frame(&patterned) else {
+        assert_eq!("encode patterned failed", "");
+        return;
+    };
+    assert!(
+        packed.len() < patterned.len() / 10,
+        "patterned data should shrink more than 10x"
+    );
+    assert_eq!(decode_bulk_frame(&packed).ok(), Some(patterned));
+
+    // Random bytes take the raw path with only an 8-byte header.
+    let random = deterministic_incompressible(32 * 1024);
+    let Ok(raw_frame) = encode_bulk_frame(&random) else {
+        assert_eq!("encode raw failed", "");
+        return;
+    };
+    assert_eq!(raw_frame.len(), random.len() + 8);
+    assert_eq!(decode_bulk_frame(&raw_frame).ok(), Some(random));
+
+    // Short data stays raw and decodes back cleanly.
+    let tiny = b"hello";
+    let Ok(tiny_frame) = encode_bulk_frame(tiny) else {
+        assert_eq!("encode tiny failed", "");
+        return;
+    };
+    assert_eq!(tiny_frame.len(), tiny.len() + 8);
+    assert_eq!(decode_bulk_frame(&tiny_frame).ok(), Some(tiny.to_vec()));
+
+    // Oversized length in header fails before allocating.
+    let mut bad_size = [b'L', b'B', 1, 0, 0, 0, 0, 0];
+    let over = u32::try_from(32 * 1024 * 1024 + 1).unwrap_or(u32::MAX);
+    bad_size[4..8].copy_from_slice(&over.to_be_bytes());
+    assert!(matches!(
+        decode_bulk_frame(&bad_size),
+        Err(SessionError::FrameTooLarge { len: _, max: _ })
+    ));
+
+    // Bad magic bytes fail as invalid data.
+    assert!(matches!(
+        decode_bulk_frame(b"BADHDR00"),
+        Err(SessionError::Io(_))
+    ));
 }
