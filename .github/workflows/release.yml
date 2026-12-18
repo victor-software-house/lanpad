@@ -22,41 +22,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  windows:
-    name: Build Windows binary
-    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
-    runs-on: windows-latest
-    # Cold Windows Rust builds finish in under 10 minutes; 20 gives headroom.
-    timeout-minutes: 20
-    permissions:
-      contents: read
-    outputs:
-      built: ${{ steps.build.outputs.built }}
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: Build Windows release archive
-        id: build
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: pwsh -NoProfile -File scripts/build-windows-release.ps1
-      - name: Upload Windows release archive
-        if: steps.build.outputs.built == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: lanpad-windows-x64
-          path: dist-windows/*.zip
-          if-no-files-found: error
-
   verctl:
     name: verctl
-    needs: [windows]
-    if: >-
-      !cancelled() &&
-      (needs.windows.result == 'success' || needs.windows.result == 'skipped')
     permissions:
       contents: write
       pull-requests: write
@@ -73,7 +40,6 @@ jobs:
       assets-environment: release
       macos-signing-workload-id: ${{ vars.OP_WORKLOAD_ID }}
       macos-signing-environment-id: ${{ vars.OP_ENVIRONMENT_ID }}
-      external-assets-artifact: ${{ needs.windows.outputs.built == 'true' && 'lanpad-windows-x64' || '' }}
     secrets:
       app-client-id: ${{ secrets.CHANGESET_VERSION_APP_CLIENT_ID }}
       app-private-key: ${{ secrets.CHANGESET_VERSION_APP_PRIVATE_KEY }}

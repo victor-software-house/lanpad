@@ -45,16 +45,33 @@ internal_authors = [
   "vsh-changeset-version[bot]",
 ]
 
+[runners.linux]
+labels = ["ubuntu-26.04"]
+
 [assets]
 bin = "lanpad"
-attest = true
+dir = "target/{triple}/release"
+files = ["{bin}"]
 
 [assets.darwin-arm64]
 macos_signing = "app"
 
 [assets.windows-x64]
-external = true
+runner = "linux"
 os = "windows"
 arch = "x64"
-triple = "x86_64-pc-windows-msvc"
+triple = "x86_64-pc-windows-gnu"
 format = "zip"
+files = ["{bin}.exe"]
+prepare = [
+  "sh",
+  "-c",
+  "sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 && rustup target add {triple}",
+]
+
+[assets.windows-x64.env]
+CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER = "x86_64-w64-mingw32-gcc"
+CC_x86_64_pc_windows_gnu = "x86_64-w64-mingw32-gcc"
+AR_x86_64_pc_windows_gnu = "x86_64-w64-mingw32-ar"
+
+[packslip]
