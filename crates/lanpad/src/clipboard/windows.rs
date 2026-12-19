@@ -1,6 +1,6 @@
 use std::ffi::{CStr, c_void};
 use std::sync::{Arc, Mutex, OnceLock, Weak, mpsc};
-use std::{iter, mem, ptr, slice, thread};
+use std::{iter, ptr, slice, thread};
 
 use super::engine::{ClipboardEngine, ClipboardProbe, DEFAULT_FETCH_TIMEOUT};
 use super::protocol::{
@@ -503,7 +503,7 @@ fn ensure_owner_hwnd() -> *mut c_void {
                 // Safety: Null module name returns current executable handle.
                 let h_instance = unsafe { GetModuleHandleW(ptr::null()) };
                 let wc = WndClassExW {
-                    cb_size: u32::try_from(mem::size_of::<WndClassExW>()).unwrap_or(0),
+                    cb_size: u32::try_from(size_of::<WndClassExW>()).unwrap_or(0),
                     style: 0,
                     lpfn_wnd_proc: clipboard_wnd_proc,
                     cb_cls_extra: 0,
